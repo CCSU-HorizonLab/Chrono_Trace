@@ -7,6 +7,7 @@ import sqlite3
 import time
 
 from .handoff import matched_handoffs
+from .behavior import compare_behavior, example
 from .identity import AliasDirectory
 from .periods import relationship_periods
 
@@ -148,6 +149,17 @@ class GraphQueries:
                 limit: int = 30, before: list | None = None) -> dict:
         return relationship_periods(self.db, self.account, conversation_id,
                                     int(time.time()) if as_of is None else as_of, self._limit(limit), before)
+
+    def behavior(self, conversation_id: int, scene: str = "general", as_of: int | None = None) -> dict:
+        self.db.execute("SAVEPOINT graph_behavior")
+        try:
+            return compare_behavior(self.db, self.account, conversation_id, scene,
+                                    int(time.time()) if as_of is None else as_of)
+        finally:
+            self.db.execute("RELEASE graph_behavior")
+
+    def behavior_example(self, conversation_id: int, incoming_id: int, message_id: int) -> dict | None:
+        return example(self.db, self.account, conversation_id, incoming_id, message_id)
 
     def evidence(self, claim_id: int, limit: int = 20, before_id: int | None = None,
                  message_id: int | None = None) -> list[dict]:

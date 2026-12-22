@@ -71,6 +71,12 @@ class RelationshipGraphApiMixin:
                                  limit: int = 30, before: list | None = None):
         return self._graph_call(RelationshipGraph.periods, conversation_id, as_of, limit, before)
 
+    def get_relationship_behavior(self, conversation_id: int, scene: str = "general", as_of: int | None = None):
+        return self._graph_call(RelationshipGraph.behavior, conversation_id, scene, as_of)
+
+    def get_relationship_behavior_example(self, conversation_id: int, incoming_id: int, message_id: int):
+        return self._graph_call(RelationshipGraph.behavior_example, conversation_id, incoming_id, message_id)
+
     def get_relationship_evidence(self, claim_id: int, limit: int = 20, before_id: int | None = None,
                                   message_id: int | None = None):
         return self._graph_call(RelationshipGraph.evidence, claim_id, limit, before_id, message_id)

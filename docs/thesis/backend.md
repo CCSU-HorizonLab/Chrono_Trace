@@ -14,6 +14,8 @@
 | `get_relationship_overview(focus_id, as_of=None, limit=12, offset=0)` | 每对人物一条摘要，区分直接关系、共同事件或组织、普通私聊。单位为秒的时间点用于筛选证据时间和有效期，不提供改绑前的历史版本快照。 |
 | `get_relationship_timeline(left_id, right_id=None, limit=30, before=None, as_of=None)` | 单人查看直接陈述和角色，两人查看直接关系及共同事件或组织的双方角色。用末项的 `[last_seen, claim_id]` 翻页，同一事件的角色可按 `object_id` 分组。可指定消息截止时间。 |
 | `get_relationship_periods(conversation_id, as_of=None, limit=30, before=None)` | 查看双方直接陈述的关系阶段。返回 `periods` 和 `next_before`，后者原样用于下页。 |
+| `get_relationship_behavior(conversation_id, scene="general", as_of=None)` | 按需查看本人在当前私聊中的首句回复、同场景其他对象基线、当前差异和前期变化。 |
+| `get_relationship_behavior_example(conversation_id, incoming_id, message_id)` | 用样例中的一对 ID 回查当前私聊。删除、隐藏或不再相邻时不返回旧样例。 |
 | `get_relationship_evidence(claim_id, limit=20, before_id=None, message_id=None)` | 按消息 ID 倒序返回来源会话、陈述人、时间和当前可见原文。可用阶段中的消息 ID 精确回查。删源或软删除后不再返回相应证据。 |
 | `get_pending_relationships(after_id=0, limit=30)` | 返回待确认的人名及已建图私聊中的同名候选。昵称、备注、显示名等只用于寻找候选。 |
 | `correct_relationship(claim_id, expected_revision, object_id=None, reject=False)` | 不传新目标时确认当前指向，传同类型节点 ID 时改绑，传 `reject=true` 时否认。只修改该条主张，过期版本要求刷新。 |
@@ -39,6 +41,13 @@
 设置 `relationship_graph_mode` 默认 `graph`，可用 `off` 回放原链路。仅明确配置为本机回环地址且开启记忆时参与建议，严格隐私、远端或未知地址一律跳过。只在原有用户提示剩余的 3000 字符预算中整条加入，新增正文最多 220 字符，不截断原提示。命中后 `rag_context` 返回 `graph_kind`、`graph_claim_ids` 和 `graph_message_ids`，按主张 ID 调用 `get_relationship_evidence` 核对。发送清单保留 ID 和提示哈希，含图谱的提示不落诊断快照。标记反映模型实际收到的材料，无法证明模型采纳了哪一条。
 
 **关系问答。** 仅在直接回复用户本人的任务里，支持询问双方关系和线上联系减少。只查当前私聊有明确陈述、尚无结束证据的身份，最多三种。对于“最近聊天变少了，是不是疏远了？”，仅把有出处的同住、室友或合租作为当时背景，提醒模型核实现状。缺少证据时只提示原因未知，不能把聊天频率解释成感情变化。普通改写、群聊提问和可发送话术都不使用这类提示。这里限制的是新增图谱通道，既有记忆检索仍遵循原有策略。
+
+**对象差异。** [统计实现](../../backend/app/services/relationship_graph/behavior.py) 将对方的消息粗分为通用交流 `general`、安排 `planning`、请求 `request`、倾诉 `support`、边界 `boundary`。只观察紧邻对方文本、相隔 1 至 1800 秒的本人第一条文本。系统通知、媒体、转账等断开配对。场景和表态都使用有限的短语规则，不能覆盖反讽、引语和复杂意图。
+
+- 先取最近 90 天，遇到明确开始或结束的关系阶段就从该时点重新取样。另取此前最多 90 天作比较，`window` 给出实际范围和切分原因。90 天是采样上限，不代表发生了关系转折。
+- 同一账号中，取同期活跃的其他私聊最多 16 人，每人每段最多读最近 320 条消息。`limits` 标明是否截断。每位对照联系人权重相同，不返回其姓名或原文。展示 `current`、`prior`、`baseline` 的样本数和均值，`difference` 为当前减基线，`change` 为当前减前期。
+- 统计首句字数、疑问句、礼貌词和表情比例。当前与前期各自需至少 5 个样本，对照至少两人且每人至少 3 个样本，各自覆盖至少两个 UTC 日期。样本不足时相应比较返回空值，避免把一次集中交流当成稳定习惯。
+- 仅安排和请求场景单列明确答应、拒绝、暂缓及未知的次数。可比两端各有至少 5 条明确表态时才给出比例差。比例分母包含未知。只记录当时怎么说，无法得知实际上是否履约。当前和前期各保留最多三个原文位置供本人核对。见[虚构对照测试](../../backend/tests/test_relationship_behavior.py)。
 
 **验证。** 用 `python -m pytest -q backend/tests/test_relationship_graph.py backend/tests/test_relationship_worker.py backend/tests/test_relationship_reply.py` 运行[隔离库测试](../../backend/tests/test_relationship_graph.py)和[建议测试](../../backend/tests/test_relationship_reply.py)。覆盖跨账号拒绝、两人多种关系、有效期、同名改绑、删源、迟到消息、局部重扫、故障回滚、桥接调用、提示预算与发送清单。生成测试替换模型调用，不代表模型回答的准确率。
 

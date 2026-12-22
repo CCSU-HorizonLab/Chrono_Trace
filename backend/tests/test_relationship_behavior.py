@@ -1,0 +1,144 @@
+"""全是虚构对话。验证对象差异、阶段变化、样本不足和原文可见性。"""
+
+import json
+
+import pytest
+
+from app.services.relationship_graph import RelationshipGraph
+from app.services.relationship_graph.behavior import MESSAGE_CAP, WINDOW, scene_of
+from app.webview.bridge import Bridge
+from relationship_samples import chat, isolated_db as db, say
+
+DAY = 86400
+NOW = 200 * DAY
+REQUEST = "可以帮我看看这份文件吗？"
+
+
+def replies(db, cid, texts, *, since=NOW - 7 * DAY, incoming=REQUEST):
+    ids = []
+    for i, text in enumerate(texts):
+        at = since + i * 600 + (i % 2) * DAY
+        ids.append((say(db, cid, incoming, at), say(db, cid, text, at + 60, True)))
+    return ids
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("要不要一起吃晚饭？", "planning"), ("方便把笔记发我吗？", "request"),
+    ("我今天很难过", "support"), ("别再联系我了", "boundary"), ("到家了", "general"),
+    ("别再让我帮忙了", "boundary"),
+])
+def test_coarse_scene(text, expected):
+    assert scene_of(text) == expected
+
+
+def test_equal_weight_baseline_excludes_target_future_hidden_and_other_accounts(db):
+    graph = RelationshipGraph("a")
+    target = chat(db, "first", "同名")
+    short, long = chat(db, "second", "同名"), chat(db, "third", "秘密称呼")
+    replies(db, target, ["好"] * 6)
+    replies(db, short, ["没问题"] * 30)
+    replies(db, long, ["不好意思我帮不了"] * 4)
+    replies(db, long, ["不行"] * 8, since=NOW + DAY)
+    replies(db, short, ["另一个场景里的说法"] * 8, incoming="明天要不要一起看展？", since=NOW - 20 * DAY)
+    hidden = chat(db, "hidden", "隐藏")
+    for cid in (hidden, chat(db, "first", "同名", "b"), chat(db, "filehelper", "助手"),
+                chat(db, "group", "群组", kind="group")):
+        replies(db, cid, ["这条不能污染基线"] * 20)
+    replies(db, chat(db, "old", "旧记录"), ["不能污染基线"] * 20, since=NOW - WINDOW - 5 * DAY)
+    db.execute("UPDATE conversations SET is_deleted=1 WHERE id=?", (hidden,))
+    graph.build_batch(target)
+    item = graph.behavior(target, "request", NOW)
+    assert item["status"] == "ready" and item["current"]["sample_count"] == 6
+    assert item["current"]["style"]["mean_chars"] == 1
+    assert item["baseline"]["sample_count"] == 34 and item["baseline"]["contact_count"] == 2
+    assert item["baseline"]["style"]["mean_chars"] == (3 + len("不好意思我帮不了")) / 2
+    assert item["baseline"]["style"]["courtesy_rate"] == .5
+    assert item["difference"]["courtesy_rate"] == -.5
+    assert item["choice_difference"] == {"accept": .5, "decline": -.5, "defer": 0, "unknown": 0}
+    assert item["change"] is None and item["choice_change"] is None
+    data = json.dumps(item, ensure_ascii=False)
+    assert all(t not in data for t in ("秘密称呼", "同名", "我帮不了", "这份文件", "没问题"))
+    db.execute("UPDATE conversations SET is_deleted=1 WHERE id=?", (short,))
+    single = graph.behavior(target, "request", NOW)
+    assert single["status"] == "insufficient_baseline" and not single["baseline"]["style"]
+    assert single["choice_difference"] is None and single["difference"] is None
+
+
+def test_explicit_stage_bounds_and_prior_choices_survive_late_import(db):
+    g = RelationshipGraph("a")
+    target = chat(db, "person", "林同学")
+    replies(db, target, ["我没空"] * 6, since=NOW - 30 * DAY)
+    replies(db, target, ["再看看"] * 6)
+    g.build_batch(target)
+    assert g.behavior(target, "request", NOW)["current"]["sample_count"] == 12
+    mid = say(db, target, "咱俩开始合租了", NOW - 10 * DAY)
+    g.build_batch(target)
+    item = g.behavior(target, "request", NOW)
+    assert item["window"]["boundary"] == "statement" and item["window"]["from"] == NOW - 10 * DAY
+    assert item["current"]["choices"]["defer"] == item["prior"]["choices"]["decline"] == 6
+    assert item["choice_change"]["decline"] == -1 and item["choice_change"]["defer"] == 1
+    assert item["change"]["mean_chars"] == 0 and item["difference"] is None
+    assert g.behavior(target, "request", NOW - 11 * DAY)["current"]["sample_count"] == 6
+    db.execute("DELETE FROM messages WHERE id=?", (mid,))
+    item = g.behavior(target, "request", NOW)
+    assert item["window"]["boundary"] == "sampling_window" and item["change"] is None
+
+
+def test_adjacent_first_reply_only_and_unknown_is_not_decline(db):
+    g = RelationshipGraph("a")
+    c = chat(db, "peer", "林同学")
+    for n, answer in enumerate(("可以，但是明天要上课", "好？", "这是什么意思", "我再想想", "不去", "没问题")):
+        at = NOW - 3600 + 300 * n
+        say(db, c, REQUEST, at)
+        say(db, c, answer, at + 30, True)
+        say(db, c, "可以", at + 32, True)
+    say(db, c, REQUEST, NOW - 50)
+    say(db, c, "[转账]已收款", NOW - 49, True)
+    say(db, c, "行", NOW - 48, True)
+    say(db, c, REQUEST, NOW - 30)
+    say(db, c, "行", NOW - 30, True)
+    say(db, c, REQUEST, NOW - 2 * DAY)
+    say(db, c, "行", NOW - 2 * DAY + 2000, True)
+    g.build_batch(c)
+    result = g.behavior(c, "request", NOW)
+    assert result["current"]["choices"] == {"accept": 1, "decline": 1, "defer": 1, "unknown": 3}
+    assert result["current"]["sample_count"] == 6 and result["current"]["active_days"] == 1
+    assert result["status"] == "insufficient_target" and result["choice_difference"] is None
+
+
+def test_private_example_checks_both_messages_on_every_read(db):
+    bridge = Bridge.__new__(Bridge)
+    bridge._get_active_wechat_account_wxid = lambda: "a"
+    c, other = chat(db, "one", "甲"), chat(db, "two", "乙")
+    ids = replies(db, c, ["可以"] * 8)
+    outsider, = replies(db, other, ["好"])
+    for cid in (c, other):
+        bridge.build_relationship_graph(cid)
+    data = bridge.get_relationship_behavior(c, "request", NOW)["data"]
+    point = data["current"]["examples"][0]
+    example = bridge.get_relationship_behavior_example
+    pair = point["incoming_id"], point["message_id"]
+    assert pair in ids and example(c, *pair)["data"]["reply"]["content"] == "可以"
+    assert not example(c, *outsider)["data"] and not example(c, pair[0], outsider[1])["data"]
+    say(db, c, "新的上下文", point["timestamp"] - 10)
+    assert not example(c, *pair)["data"]
+    assert bridge.get_relationship_behavior(c, "request", NOW)["data"]["current"]["sample_count"] == 7
+    assert not bridge.get_relationship_behavior(c, "unknown", NOW)["ok"]
+    assert not bridge.get_relationship_behavior(c, "request", -1)["ok"]
+    bridge._get_active_wechat_account_wxid = lambda: "b"
+    assert not bridge.get_relationship_behavior(c, "request", NOW)["ok"] and not example(c, *ids[0])["data"]
+
+
+def test_sample_budget_and_no_side_effects_in_callers_transaction(db):
+    g = RelationshipGraph("a")
+    c = chat(db, "peer", "林同学")
+    replies(db, c, ["谢谢你"] * MESSAGE_CAP, since=NOW - 20 * DAY)
+    g.build_batch(c)
+    db.execute("BEGIN")
+    changes = db.total_changes
+    try:
+        result = g.behavior(c, "request", NOW)
+        assert result["limits"]["current_clipped"] and result["current"]["sample_count"] <= MESSAGE_CAP // 2
+        assert db.in_transaction and db.total_changes == changes
+    finally:
+        db.rollback()

@@ -95,7 +95,7 @@ def _measure(db, chats, per_chat, repeat):
     if processed != chats * per_chat or len(peers) != chats or graph.pending_conversations():
         raise RuntimeError("建图进度与虚构消息数不一致")
     report = {
-        "fixture_version": 1, "extractor_version": VERSION, "python": platform.python_version(),
+        "fixture_version": 2, "extractor_version": VERSION, "python": platform.python_version(),
         "sqlite": sqlite3.sqlite_version, "platform": sys.platform, "chats": chats,
         "messages": processed, "batch_size": BATCH, "build_ms": round(total, 3),
         "batches": _stats(batches), "queries": {},
@@ -106,6 +106,9 @@ def _measure(db, chats, per_chat, repeat):
         "pair_timeline": (lambda: graph.timeline(peers[1], peers[2], as_of=AT), lambda result: result == []),
         "search_miss": (lambda: graph.people("不存在的人名", as_of=AT), lambda result: not result["people"]),
         "behavior": (lambda: graph.behavior(3, "request", AT), lambda result: result["current"]["sample_count"] > 0),
+        "behavior_overview": (lambda: graph.behavior_overview(3, AT),
+                              lambda result: len(result["scenes"]) == 5
+                              and result["scenes"]["request"]["current_count"] > 0),
     }
     for name, (query, correct) in checks.items():
         durations = []

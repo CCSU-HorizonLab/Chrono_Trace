@@ -82,7 +82,8 @@ def test_benchmark_uses_only_its_temporary_database_and_exercises_resume(monkeyp
     report = benchmark_thesis_graph.run(chats=6, per_chat=201, repeat=2)
     assert report["messages"] == 1206 and report["integrity"] == "ok"
     assert report["batches"]["samples"] == 12
-    assert set(report["queries"]) == {"idle", "overview", "search_miss", "pair_timeline", "behavior"}
+    assert set(report["queries"]) == {"idle", "overview", "search_miss", "pair_timeline",
+                                     "behavior", "behavior_overview"}
     assert all(item["samples"] == 2 for item in report["queries"].values())
     assert len(paths) == 1 and not paths[0].exists()
     with pytest.raises(ValueError):

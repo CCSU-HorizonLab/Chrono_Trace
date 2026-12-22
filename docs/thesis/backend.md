@@ -15,6 +15,7 @@
 | `get_relationship_people(query="", after_id=0, limit=30, as_of=None)` | 按人物 ID 顺序检索，返回 `people` 和 `next_after_id`。可搜显示名、昵称、备注和联系人别名，保留全部同名人物。无搜索词时浏览列表，每页最多 100 人。 |
 | `get_relationship_timeline(left_id, right_id=None, limit=30, before=None, as_of=None)` | 单人查看直接陈述和角色，两人查看直接关系及共同事件或组织的双方角色。用末项的 `[last_seen, claim_id]` 翻页，同一事件的角色可按 `object_id` 分组。可指定消息截止时间。 |
 | `get_relationship_periods(conversation_id, as_of=None, limit=30, before=None)` | 查看双方直接陈述的关系阶段。`complete` 表示截止时点前的消息是否已建图。返回 `periods` 和 `next_before`，后者原样用于下页。 |
+| `get_relationship_behavior_overview(conversation_id, as_of=None)` | 一次查看本人面对该联系人的五类场景差异。返回共用的时间窗、采样限制和各场景的样本量、可比状态及变化，不含其他人的身份或原文位置。 |
 | `get_relationship_behavior(conversation_id, scene="general", as_of=None)` | 按需查看本人在当前私聊中的首句回复、同场景其他对象基线、当前差异和前期变化。 |
 | `get_relationship_behavior_example(conversation_id, incoming_id, message_id, as_of=None)` | 用样例中的一对 ID 回查当前私聊。历史回查可传原统计的截止时间。删除、隐藏、同秒顺序不明或不再相邻时不返回旧样例。 |
 | `get_relationship_feedback(conversation_id, as_of=None, limit=100)` | 按实际送入提示的资料，分别汇总当前私聊中已展示话术的反馈。默认核对最近 100 条，最多 500 条。 |
@@ -69,6 +70,10 @@
 - 同一账号中，取同期活跃的其他私聊最多 16 人，每人每段最多读最近 320 条消息。`limits` 标明是否截断。每位对照联系人权重相同，不返回其姓名或原文。展示 `current`、`prior`、`baseline` 的样本数和均值，`difference` 为当前减基线，`change` 为当前减前期。
 - 统计首句字数、疑问句、礼貌词和表情比例。当前与前期各自需至少 5 个样本，对照至少两人且每人至少 3 个样本，各自覆盖至少两个 UTC 日期。样本不足时相应比较返回空值，避免把一次集中交流当成稳定习惯。
 - 仅安排和请求场景单列明确答应、拒绝、暂缓及未知的次数。可比两端各有至少 5 条明确表态时才给出比例差。比例分母包含未知。只记录当时怎么说，无法得知实际上是否履约。当前和前期各保留最多三个原文位置供本人核对。见[虚构对照测试](../../backend/tests/test_relationship_behavior.py)。
+
+**从概况展开。** 先调用 `get_relationship_behavior_overview`。返回的 `scenes` 以五个场景名为键，分别给出状态、当期和前期样本数、基线样本数及对照人数。每个场景单独计算表达差异 `difference`、近期变化 `change`、表态差异 `choice_difference` 和表态变化 `choice_change`。空值表示证据不足，数值零表示可比较且未观察到差异。有些场景能与前期比较，但对照联系人不足。此时 `status=insufficient_baseline` 仍可查看 `change`。
+
+五类场景共用一次读取，每位对照联系人只取一批消息。点开某个场景时，将概况中的 `as_of` 传给单场景详情和样例回查。跨页期间发生补导、删改或纠错时，重新核对最新可见记录。概况只用于本人查看，生成回复仍按当前场景读取，提示预算不变。
 
 **可选个性化。** 后端设置 `relationship_graph_mode=personalized` 保留图谱检索，并允许取同场景表达差异。已有的 `rag_cross_contact_style_enabled=false` 会关闭新增风格参考。仅在当前对方发言后需要生成话术时读取，用户明确指定其他表达要求就跳过。最多取两项对象差异和一项近期变化。首句长度相差至少 3 字、礼貌词或问句占比相差至少 25 个百分点才写入提示。这些阈值为首轮工程选值。模型不会从该块得到原文、他人身份、答应比例或决策偏好。原有风格硬约束及用户本次要求优先。实际发送后 `rag_context.graph_style` 返回场景、截止时间、样本量、基线人数及当前私聊样例 ID 对。该模式和图谱提示共用剩余预算，先保留核实事实需要的资料。
 

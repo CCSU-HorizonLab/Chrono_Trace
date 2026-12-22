@@ -7,7 +7,7 @@ import sqlite3
 import time
 from functools import wraps
 
-from .behavior import compare_behavior, example
+from .behavior import behavior_overview, compare_behavior, example
 from .feedback import feedback_summary
 from .handoff import duty_ends, handoff_people, matched_handoffs
 from .identity import AliasDirectory, normalize_label
@@ -259,6 +259,10 @@ class GraphQueries:
                 limit: int = 30, before: list | None = None) -> dict:
         return relationship_periods(self.db, self.account, conversation_id, self._time(as_of),
                                     self._limit(limit), before)
+
+    @_read_snapshot
+    def behavior_overview(self, conversation_id: int, as_of: int | None = None) -> dict:
+        return behavior_overview(self.db, self.account, conversation_id, self._time(as_of))
 
     @_read_snapshot
     def behavior(self, conversation_id: int, scene: str = "general", as_of: int | None = None) -> dict:

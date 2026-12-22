@@ -52,7 +52,7 @@ def _usable(row):
             and classify_message_kind({"content": raw}) == KIND_HUMAN_CHAT)
 
 
-def _samples(db, cid, start, stop, scene):
+def _summaries(db, cid, start, stop, scenes):
     """只取对方消息之后紧邻的第一条本人文本。撤回、媒体和长间隔均断开配对。"""
     rows = db.execute(
         """SELECT id,timestamp,message_type,is_sender,substr(content,1,321) AS content
@@ -62,22 +62,24 @@ def _samples(db, cid, start, stop, scene):
     ).fetchall()
     # 入库 ID 无法反映同一秒内的真实发言顺序。多取的一条也参与检查采样边界上的并列。
     counts = Counter(r["timestamp"] for r in rows)
-    result = []
+    samples = {scene: [] for scene in scenes}
     for reply, incoming in zip(rows[:MESSAGE_CAP - 1], rows[1:MESSAGE_CAP]):
         if (incoming["is_sender"] != 0 or reply["is_sender"] != 1
                 or counts[incoming["timestamp"]] != 1 or counts[reply["timestamp"]] != 1
                 or not 0 < reply["timestamp"] - incoming["timestamp"] <= 1800
-                or not _usable(incoming) or not _usable(reply)
-                or scene_of(incoming["content"]) != scene):
+                or not _usable(incoming) or not _usable(reply)):
+            continue
+        scene = scene_of(incoming["content"])
+        if scene not in samples:
             continue
         text = reply["content"].strip()
-        result.append({
+        samples[scene].append({
             "message_id": reply["id"], "incoming_id": incoming["id"], "timestamp": reply["timestamp"],
             "mean_chars": len(text), "question_rate": bool(_QUESTION.search(text)),
             "courtesy_rate": bool(_COURTESY.search(text)), "emoji_rate": bool(_EMOJI.search(text)),
             "choice": _choice(scene, text),
         })
-    return result, len(rows) > MESSAGE_CAP
+    return {k: _summary(v) for k, v in samples.items()}, len(rows) > MESSAGE_CAP
 
 
 def _summary(samples):
@@ -145,23 +147,31 @@ def _intervals(db, account, cid, at):
     return previous, start, stop, boundary, history["complete"]
 
 
-def compare_behavior(db, account, cid, scene, at):
-    if scene not in SCENES or type(at) is not int or not 0 <= at < 2 ** 63 - 1:
-        raise ValueError("场景或截止时间无效")
+def _compare(db, account, cid, scenes, at):
+    """一次选取时间窗和对照联系人。每段私聊只取一批消息，各场景分别判断样本量。"""
     previous, start, stop, boundary, complete = _intervals(db, account, cid, at)
-    current_rows, partial = _samples(db, cid, start, stop, scene)
-    previous_rows, prior_partial = _samples(db, cid, previous, start, scene)
-    current, prior = _summary(current_rows), _summary(previous_rows)
+    current, partial = _summaries(db, cid, start, stop, scenes)
+    prior, prior_partial = _summaries(db, cid, previous, start, scenes)
     # 补导中仍可查看本人样例。阶段边界未确定时不读取其他私聊，不给出跨对象或跨阶段差异。
-    usable = complete and _sufficient(current, MIN_TARGET)
-    peers = []
+    peers = {scene: [] for scene in scenes}
     other_partial = False
     for other in _peers(db, account, cid, start, stop) if complete else ():
-        rows, clipped = _samples(db, other, start, stop, scene)
+        summaries, clipped = _summaries(db, other, start, stop, scenes)
         other_partial |= clipped
-        summary = _summary(rows)
-        if _sufficient(summary, MIN_OTHER):
-            peers.append(summary)
+        for scene, summary in summaries.items():
+            if _sufficient(summary, MIN_OTHER):
+                peers[scene].append(summary)
+    context = {
+        "conversation_id": cid, "as_of": at,
+        "window": {"from": start, "to_exclusive": stop, "boundary": boundary, "prior_from": previous},
+        "limits": {"messages_per_chat": MESSAGE_CAP, "max_peers": MAX_PEERS,
+                   "current_clipped": partial, "prior_clipped": prior_partial, "others_clipped": other_partial},
+    }
+    return context, {s: _compare_scene(s, current[s], prior[s], peers[s], complete) for s in scenes}
+
+
+def _compare_scene(scene, current, prior, peers, complete):
+    usable = complete and _sufficient(current, MIN_TARGET)
     # 联系人等权，避免消息最多的一个人决定“我平常怎样回复”。不返回其他人的身份或原文。
     baseline = {
         "contact_count": len(peers), "sample_count": sum(p["sample_count"] for p in peers),
@@ -182,10 +192,6 @@ def compare_behavior(db, account, cid, scene, at):
     if not usable:
         status = "insufficient_target" if complete else "graph_pending"
     return {
-        "scene": scene, "conversation_id": cid, "as_of": at,
-        "window": {"from": start, "to_exclusive": stop, "boundary": boundary, "prior_from": previous},
-        "limits": {"messages_per_chat": MESSAGE_CAP, "max_peers": MAX_PEERS,
-                   "current_clipped": partial, "prior_clipped": prior_partial, "others_clipped": other_partial},
         "current": current, "prior": prior, "baseline": baseline,
         "difference": _delta(current["style"], baseline["style"]) if usable and baseline["style"] else None,
         "change": _delta(current["style"], prior["style"]) if comparable else None,
@@ -193,6 +199,30 @@ def compare_behavior(db, account, cid, scene, at):
         "choice_change": _choice_delta(current, past_rates) if usable else None,
         "status": status,
     }
+
+
+def compare_behavior(db, account, cid, scene, at):
+    if scene not in SCENES or type(at) is not int or not 0 <= at < 2 ** 63 - 1:
+        raise ValueError("场景或截止时间无效")
+    context, items = _compare(db, account, cid, (scene,), at)
+    return {**context, "scene": scene, **items[scene]}
+
+
+def behavior_overview(db, account, cid, at):
+    """本人浏览用的五类场景摘要。详细指标、表态次数和原文位置只在单场景中返回。"""
+    context, items = _compare(db, account, cid, SCENES, at)
+    scenes = {}
+    for scene, item in items.items():
+        scenes[scene] = {
+            "status": item["status"],
+            "current_count": item["current"]["sample_count"],
+            "prior_count": item["prior"]["sample_count"],
+            "baseline_count": item["baseline"]["sample_count"],
+            "baseline_peers": item["baseline"]["contact_count"],
+            "difference": item["difference"], "change": item["change"],
+            "choice_difference": item["choice_difference"], "choice_change": item["choice_change"],
+        }
+    return {**context, "scenes": scenes}
 
 
 def example(db, account, cid, incoming_id, message_id, at):

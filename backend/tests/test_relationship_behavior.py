@@ -5,7 +5,7 @@ import json
 import pytest
 
 from app.services.relationship_graph import RelationshipGraph
-from app.services.relationship_graph.behavior import MESSAGE_CAP, WINDOW, scene_of
+from app.services.relationship_graph.behavior import MESSAGE_CAP, SCENES, WINDOW, scene_of
 from app.webview.bridge import Bridge
 from relationship_samples import chat, isolated_db as db, say
 
@@ -196,3 +196,80 @@ def test_sample_budget_and_no_side_effects_in_callers_transaction(db):
         assert db.in_transaction and db.total_changes == changes
     finally:
         db.rollback()
+
+
+def test_scene_overview_reads_each_window_once_and_agrees_with_details(db):
+    g = RelationshipGraph("a")
+    target = chat(db, "one", "林夏")
+    other = [chat(db, key, "对照联系人") for key in ("two", "three")]
+    for cid in (target, *other):
+        replies(db, cid, ["好"] * 6 if cid == target else ["不好意思我没空"] * 6)
+        replies(db, cid, ["再看看"] * 6, since=NOW - 6 * DAY + 90, incoming="明天有空吗？")
+        replies(db, cid, ["慢慢来"] * (2 if cid == target else 6), since=NOW - 5 * DAY + 180,
+                incoming="最近压力好大")
+    replies(db, target, ["我没空"] * 6, since=NOW - 25 * DAY)
+    replies(db, target, ["好呀"] * 6, since=NOW - 9 * DAY, incoming="我到家了")
+    say(db, target, "咱俩开始合租了", NOW - 10 * DAY)
+    g.build_batch(target)
+    calls = []
+    db.set_trace_callback(calls.append)
+    try:
+        overview = g.behavior_overview(target, NOW)
+    finally:
+        db.set_trace_callback(None)
+    assert len([sql for sql in calls if "substr(content,1,321)" in sql]) == 4
+    assert overview["window"]["boundary"] == "statement"
+    scenes = overview["scenes"]
+    assert tuple(scenes) == SCENES
+    assert scenes["request"]["choice_change"]["accept"] == 1
+    assert scenes["request"]["choice_difference"]["decline"] == -1
+    assert scenes["planning"]["choice_difference"]["defer"] == 0
+    assert scenes["general"]["status"] == "insufficient_baseline"
+    assert scenes["support"]["status"] == "insufficient_target" and scenes["support"]["current_count"] == 2
+    assert scenes["boundary"]["current_count"] == 0 and scenes["boundary"]["difference"] is None
+    for scene, row in scenes.items():
+        detail = g.behavior(target, scene, NOW)
+        assert all(overview[k] == detail[k] for k in ("window", "limits", "as_of", "conversation_id"))
+        for k in ("status", "difference", "change", "choice_difference", "choice_change"):
+            assert row[k] == detail[k]
+        for k in ("current", "prior", "baseline"):
+            assert row[k + "_count"] == detail[k]["sample_count"]
+        assert row["baseline_peers"] == detail["baseline"]["contact_count"]
+    data = json.dumps(overview, ensure_ascii=False)
+    assert all(w not in data for w in ("examples", "message_id", "对照联系人", "我没空", "林夏", "压力好大"))
+
+
+def test_scene_overview_respects_pending_history_restore_and_account_boundaries(db, monkeypatch):
+    from app.services.relationship_graph import behavior
+
+    bridge = Bridge.__new__(Bridge)
+    bridge._get_active_wechat_account_wxid = lambda: "a"
+    target = chat(db, "one", "小林")
+    replies(db, target, ["好"] * 6)
+    replies(db, target, ["不行"] * 6, since=NOW - 30 * DAY)
+    bridge.build_relationship_graph(target)
+    read = bridge.get_relationship_behavior_overview
+    before = read(target, NOW)["data"]
+    assert before["scenes"]["request"]["current_count"] == 12
+    say(db, target, "我们俩开始合租了", NOW - 12 * DAY)
+    with monkeypatch.context() as patch:
+        patch.setattr(behavior, "_peers", lambda *args: pytest.fail("补导时不能读取对照私聊"))
+        preview = read(target, NOW)["data"]
+        for row in preview["scenes"].values():
+            assert row["status"] == "graph_pending" and row["baseline_count"] == 0
+            assert not any(row[k] for k in ("difference", "change", "choice_difference", "choice_change"))
+    bridge.build_relationship_graph(target)
+    after = read(target, NOW)["data"]
+    assert after["scenes"]["request"]["choice_change"]["accept"] == 1
+    assert read(target, NOW - 14 * DAY)["data"]["scenes"]["request"]["current_count"] == 6
+    key = bridge.get_relationship_periods(target, NOW)["data"]["periods"][0]["first"]["claim_id"]
+    bridge.correct_relationship(key, 1, reject=True)
+    assert read(target, NOW)["data"] == before
+    bridge.restore_relationship(key, 2, 1)
+    assert read(target, NOW)["data"] == after
+    assert not read(target, -1)["ok"] and not read(target, True)["ok"]
+    bridge._get_active_wechat_account_wxid = lambda: "b"
+    assert not read(target, NOW)["ok"]
+    bridge._get_active_wechat_account_wxid = lambda: "a"
+    db.execute("UPDATE conversations SET is_deleted=1 WHERE id=?", (target,))
+    assert not read(target, NOW)["ok"]

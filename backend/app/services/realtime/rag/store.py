@@ -1241,6 +1241,7 @@ class RagStore:
                         "graph_claim_ids": manifest.get("graph_claim_ids") or [],
                         "graph_message_ids": manifest.get("graph_message_ids") or [],
                         "graph_kind": manifest.get("graph_kind"),
+                        "graph_style": manifest.get("graph_style"),
                         "task": manifest.get("task"),
                         "output": manifest.get("output"),
                         "prompt_chars": manifest.get("prompt_chars") or 0,

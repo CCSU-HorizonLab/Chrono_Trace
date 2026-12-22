@@ -133,7 +133,7 @@ def apply_rag_defaults(settings: dict[str, Any]) -> dict[str, Any]:
         settings["rag_embedding_provider"] = "local"
     if settings.get("rag_privacy_mode") not in {"balanced", "strict", "raw_local"}:
         settings["rag_privacy_mode"] = "balanced"
-    if settings.get("relationship_graph_mode") not in ("off", "graph"):
+    if settings.get("relationship_graph_mode") not in ("off", "graph", "personalized"):
         settings["relationship_graph_mode"] = "off"
     return settings
 

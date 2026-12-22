@@ -686,19 +686,23 @@ class LLMSuggestionEngine(SuggestionParsingMixin, LlmClientMixin, SuggestionEngi
         debug = context.get("_rag_debug") if isinstance(context, dict) else None
         retrieval_context = context.get("retrieval_context") if isinstance(context, dict) else None
         manifest = context.get("_rag_sent_manifest") if isinstance(context, dict) else None
-        if isinstance(manifest, dict) and manifest.get("graph_claim_ids"):
-            ids = manifest["graph_claim_ids"]
-            return {
+        style = manifest.get("graph_style") if isinstance(manifest, dict) else None
+        if isinstance(manifest, dict) and (manifest.get("graph_claim_ids") or style):
+            ids = manifest.get("graph_claim_ids") or []
+            summary = {
                 "state": "relationship_graph",
                 "label": ("已参考交接与分工记录" if manifest["graph_kind"] == "handoff"
-                          else "已参考双方关系记录"),
-                "hit_count": int((debug or {}).get("rag_hit_count") or 0) + len(ids),
-                "referenced_count": len(manifest.get("document_ids") or []) + len(ids),
+                          else "已参考双方关系记录" if ids else "已参考你与对方的表达习惯"),
+                "hit_count": int((debug or {}).get("rag_hit_count") or 0) + len(ids) + int(bool(style)),
+                "referenced_count": len(manifest.get("document_ids") or []) + len(ids) + int(bool(style)),
                 "graph_kind": manifest["graph_kind"],
                 "graph_claim_ids": ids,
                 "graph_message_ids": manifest["graph_message_ids"],
                 "log_id": context.get("_rag_log_id"),
             }
+            if style:
+                summary["graph_style"] = style
+            return summary
         if not isinstance(debug, dict) or not debug.get("rag_enabled"):
             return {
                 "state": "hidden",
@@ -814,7 +818,8 @@ class LLMSuggestionEngine(SuggestionParsingMixin, LlmClientMixin, SuggestionEngi
             try:
                 from .rag.config import load_rag_settings
 
-                if not manifest.get("graph_claim_ids") and load_rag_settings().get("rag_prompt_snapshot_enabled"):
+                if (not manifest.get("graph_claim_ids") and not manifest.get("graph_style")
+                        and load_rag_settings().get("rag_prompt_snapshot_enabled")):
                     snapshot = context.get("_rag_final_prompt")
             except Exception:
                 snapshot = None
@@ -1594,6 +1599,17 @@ class LLMSuggestionEngine(SuggestionParsingMixin, LlmClientMixin, SuggestionEngi
                 guard = "\n【判断边界】聊天频率不能说明关系亲疏。原因未知，不要猜测线下生活或动机。"
                 if reason == "unknown_frequency_cause" and len(guard) <= remaining:
                     parts.insert(-1, guard)
+        style_hint = None
+        if needs_style and not is_direct_reply:
+            remaining = relationship_context.PROMPT_LIMIT - len("\n".join(parts)) - 1
+            style_hint, reason = relationship_context.for_style(
+                context, purified["chat_window"], model_config, remaining,
+            )
+            if style_hint:
+                parts.insert(-1, style_hint.text)
+                sent_blocks.append("graph_style")
+            elif reason:
+                excluded_reasons.append({"kind": "graph_style", "reason": reason})
         prompt = "\n".join(parts)
         total_chars = len(prompt)
         _print(f"[LLM Engine] 📏 Prompt 总长度: {total_chars} 字符")
@@ -1636,6 +1652,7 @@ class LLMSuggestionEngine(SuggestionParsingMixin, LlmClientMixin, SuggestionEngi
             "graph_kind": graph_ref.kind if graph_ref else None,
             "graph_claim_ids": list(graph_ref.claim_ids) if graph_ref else [],
             "graph_message_ids": list(graph_ref.message_ids) if graph_ref else [],
+            "graph_style": style_hint.audit if style_hint else None,
             "policy_ids": (
                 [relationship_policy.get("state_id")]
                 if "relationship_policy" in sent_blocks and relationship_policy

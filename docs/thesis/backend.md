@@ -49,6 +49,8 @@
 - 统计首句字数、疑问句、礼貌词和表情比例。当前与前期各自需至少 5 个样本，对照至少两人且每人至少 3 个样本，各自覆盖至少两个 UTC 日期。样本不足时相应比较返回空值，避免把一次集中交流当成稳定习惯。
 - 仅安排和请求场景单列明确答应、拒绝、暂缓及未知的次数。可比两端各有至少 5 条明确表态时才给出比例差。比例分母包含未知。只记录当时怎么说，无法得知实际上是否履约。当前和前期各保留最多三个原文位置供本人核对。见[虚构对照测试](../../backend/tests/test_relationship_behavior.py)。
 
+**可选个性化。** 后端设置 `relationship_graph_mode=personalized` 保留图谱检索，并允许取同场景表达差异。已有的 `rag_cross_contact_style_enabled=false` 会关闭新增风格参考。仅在当前对方发言后需要生成话术时读取，用户明确指定其他表达要求就跳过。最多取两项对象差异和一项近期变化。首句长度相差至少 3 字、礼貌词或问句占比相差至少 25 个百分点才写入提示。这些阈值为首轮工程选值。模型不会从该块得到原文、他人身份、答应比例或决策偏好。原有风格硬约束及用户本次要求优先。实际发送后 `rag_context.graph_style` 返回场景、截止时间、样本量、基线人数及当前私聊样例 ID 对。该模式和图谱提示共用剩余预算，先保留核实事实需要的资料。
+
 **验证。** 用 `python -m pytest -q backend/tests/test_relationship_graph.py backend/tests/test_relationship_worker.py backend/tests/test_relationship_reply.py` 运行[隔离库测试](../../backend/tests/test_relationship_graph.py)和[建议测试](../../backend/tests/test_relationship_reply.py)。覆盖跨账号拒绝、两人多种关系、有效期、同名改绑、删源、迟到消息、局部重扫、故障回滚、桥接调用、提示预算与发送清单。生成测试替换模型调用，不代表模型回答的准确率。
 
 ## 工程边界

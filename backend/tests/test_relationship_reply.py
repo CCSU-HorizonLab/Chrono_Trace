@@ -222,3 +222,78 @@ def test_no_private_living_context_for_third_parties_or_sendable_speeches(db, ca
     case.graph.build_batch(case.a)
     case.context["user_context"] = question
     assert "图谱参考" not in prompt(case)
+
+
+@pytest.fixture
+def style_case(db, case):
+    request = "可以帮我看看这份报告吗？"
+    for cid in (case.a, case.b, chat(db, "cc", "第三位")):
+        for i in range(8):
+            at = case.at - 10 * 86400 + i * 86400
+            say(db, cid, request, at)
+            say(db, cid, "不了" if cid == case.a else "没问题啊，收到啦谢谢你", at + 10, True)
+        case.graph.build_batch(cid)
+    case.context["recent_messages"] = [{"sender_attr": "friend", "content": request, "timestamp": case.at}]
+    case.context["user_context"] = "按我的语气帮我回"
+    case.settings["relationship_graph_mode"] = "personalized"
+    return case
+
+
+def test_personalized_hint_uses_only_wording_not_decision_or_other_chat(db, style_case):
+    case = style_case
+    text = prompt(case)
+    assert "本人对当前对象的表达习惯" in text and "首句更短" in text and "较少用客套词" in text
+    added = text.split("【本人对当前对象的表达习惯】", 1)[1].splitlines()[0]
+    assert all(w not in added for w in ("拒绝", "不了", "收到啦谢谢你", "第三位", "周宁", "100%"))
+    assert all(w not in text for w in ("收到啦谢谢你", "第三位", "周宁"))
+    manifest = case.context["_rag_sent_manifest"]
+    assert "graph_style" in manifest["blocks"] and not manifest["graph_claim_ids"]
+    badge = case.engine._build_rag_context_summary(case.context)
+    assert badge["referenced_count"] == 1
+    audit = badge["graph_style"]
+    assert (audit["scene"], audit["sample_count"], audit["baseline_peers"]) == ("request", 8, 2)
+    for pair in audit["examples"]:
+        assert case.graph.behavior_example(case.a, *pair)["reply"]["content"] == "不了"
+    store = RagStore(db)
+    log = store.insert_retrieval_log(account_wxid="a", conversation_id=case.a, query_text="q")
+    case.context["_rag_log_id"] = log
+    case.engine._persist_sent_manifest(case.context)
+    row = db.execute("SELECT sent_manifest_json,final_prompt_snapshot FROM rag_retrieval_logs WHERE id=?", (log,)).fetchone()
+    assert json.loads(row[0])["graph_style"] == audit and row[1] is None
+    assert "不了" not in row[0] and "谢谢你" not in row[0]
+
+
+@pytest.mark.parametrize("setting,value", [
+    ("relationship_graph_mode", "graph"), ("relationship_graph_mode", "off"),
+    ("rag_enabled", False), ("rag_privacy_mode", "strict"), ("rag_cross_contact_style_enabled", False),
+])
+def test_style_switches_and_privacy_prevent_reading_chats(style_case, monkeypatch, setting, value):
+    style_case.settings[setting] = value
+    monkeypatch.setattr(relationship_context, "get_db", lambda: pytest.fail("不应读取其他会话"))
+    assert "本人对当前对象" not in prompt(style_case)
+    assert not style_case.context["_rag_sent_manifest"]["graph_style"]
+
+
+def test_style_obeys_current_intent_scope_and_prompt_budget(style_case, monkeypatch):
+    case = style_case
+    assert "本人对当前对象" not in prompt(case, {"api_base_url": "https://example.invalid"})
+    case.context["user_context"] = "这次说得委婉一点，帮我回复"
+    assert "本人对当前对象" not in prompt(case)
+    case.context["user_context"] = "我们是什么关系？"
+    assert "本人对当前对象" not in prompt(case)
+    case.context["user_context"] = "怎么回？"
+    full = prompt(case)
+    assert "本人对当前对象" in full
+    monkeypatch.setattr(relationship_context, "PROMPT_LIMIT", len(full) - 1)
+    assert "本人对当前对象" not in prompt(case)
+    assert {"kind": "graph_style", "reason": "prompt_budget"} in case.context["_rag_sent_manifest"]["excluded"]
+    assert config.apply_rag_defaults({"relationship_graph_mode": "unknown"})["relationship_graph_mode"] == "off"
+
+
+def test_missing_samples_and_unrelated_scene_keep_original_style_hint(style_case):
+    case = style_case
+    case.context["self_profile"] = {"typing_style": "偏好短句"}
+    case.context["recent_messages"][-1]["content"] = "今天压力好大"
+    text = prompt(case)
+    assert "偏好短句" in text and "本人对当前对象" not in text
+    assert {"kind": "graph_style", "reason": "insufficient_target"} in case.context["_rag_sent_manifest"]["excluded"]

@@ -17,6 +17,7 @@
 | `get_relationship_periods(conversation_id, as_of=None, limit=30, before=None)` | 查看双方直接陈述的关系阶段。`complete` 表示截止时点前的消息是否已建图。返回 `periods` 和 `next_before`，后者原样用于下页。 |
 | `get_relationship_behavior(conversation_id, scene="general", as_of=None)` | 按需查看本人在当前私聊中的首句回复、同场景其他对象基线、当前差异和前期变化。 |
 | `get_relationship_behavior_example(conversation_id, incoming_id, message_id)` | 用样例中的一对 ID 回查当前私聊。删除、隐藏或不再相邻时不返回旧样例。 |
+| `get_relationship_feedback(conversation_id, as_of=None, limit=100)` | 按实际送入提示的资料，分别汇总当前私聊中已展示话术的反馈。默认核对最近 100 条，最多 500 条。 |
 | `get_relationship_evidence(claim_id, limit=20, before_id=None, message_id=None)` | 按消息 ID 倒序返回来源会话、陈述人、时间和当前可见原文。可用阶段中的消息 ID 精确回查。删源或软删除后不再返回相应证据。 |
 | `get_pending_relationships(after_id=0, limit=30)` | 返回待确认的人名及已建图私聊中的同名候选。昵称、备注、显示名等只用于寻找候选。 |
 | `get_relationship_handoff_people(after_id=0, limit=30, claim_id=None)` | 默认返回重名或已失效的交接指代。传主张 ID 可复查单项。候选带私聊 ID，便于同名时打开会话核对。 |
@@ -59,7 +60,11 @@
 
 **可选个性化。** 后端设置 `relationship_graph_mode=personalized` 保留图谱检索，并允许取同场景表达差异。已有的 `rag_cross_contact_style_enabled=false` 会关闭新增风格参考。仅在当前对方发言后需要生成话术时读取，用户明确指定其他表达要求就跳过。最多取两项对象差异和一项近期变化。首句长度相差至少 3 字、礼貌词或问句占比相差至少 25 个百分点才写入提示。这些阈值为首轮工程选值。模型不会从该块得到原文、他人身份、答应比例或决策偏好。原有风格硬约束及用户本次要求优先。实际发送后 `rag_context.graph_style` 返回场景、截止时间、样本量、基线人数及当前私聊样例 ID 对。该模式和图谱提示共用剩余预算，先保留核实事实需要的资料。
 
-**验证。** 用 `python -m pytest -q backend/tests/test_relationship_graph.py backend/tests/test_relationship_worker.py backend/tests/test_relationship_reply.py` 运行[隔离库测试](../../backend/tests/test_relationship_graph.py)和[建议测试](../../backend/tests/test_relationship_reply.py)。覆盖跨账号拒绝、两人多种关系、有效期、同名改绑、删源、迟到消息、局部重扫、故障回滚、桥接调用、提示预算与发送清单。生成测试替换模型调用，不代表模型回答的准确率。
+**建议反馈。** [统计接口](../../backend/app/services/relationship_graph/feedback.py)只读现有检索日志、建议和观察事件。按同一账号、私聊和建议编号核对日志，再按账号和批次核对展示与反馈。只统计已展示且有可发送话术的正式建议。排除回放、关联多条日志的建议、直答和无法判定实际发送内容的记录。`reviewed` 是核对的日志数，`included` 是能按清单分组的数量，`clipped` 表示还有更早记录。
+
+`groups` 包含 `no_graph`、`graph_only`、`style_only`、`both` 四组，分别表示无新增材料、仅关系证据、仅对象表达差异、两者都有。每组按建议计数，返回 `total`、`adopted`、`rewritten`、`dismissed`、`unobserved` 和 `conflict`。只查看未操作归入未观察到终态，多种终态共存归入冲突。接口不返回话术、实际发言和人物姓名，不因改写或关闭改变图谱。观察事件来自现有反馈逻辑，不能据此推断用户真实动机。
+
+**验证。** 用 `python -m pytest -q backend/tests -k "relationship or thesis_graph_replay"` 运行[隔离库测试](../../backend/tests/test_relationship_graph.py)、[建议测试](../../backend/tests/test_relationship_reply.py)和[反馈回归](../../backend/tests/test_relationship_feedback.py)。覆盖跨账号拒绝、两人多种关系、有效期、同名改绑、删源、迟到消息、局部重扫、故障回滚、桥接调用、提示预算与发送清单。生成测试替换模型调用，不代表模型回答的准确率。
 
 ## 工程边界
 

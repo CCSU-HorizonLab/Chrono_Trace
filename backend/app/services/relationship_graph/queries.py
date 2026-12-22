@@ -7,6 +7,7 @@ import sqlite3
 import time
 
 from .behavior import compare_behavior, example
+from .feedback import feedback_summary
 from .handoff import matched_handoffs
 from .identity import AliasDirectory, normalize_label
 from .periods import relationship_periods
@@ -243,6 +244,9 @@ class GraphQueries:
 
     def behavior_example(self, conversation_id: int, incoming_id: int, message_id: int) -> dict | None:
         return example(self.db, self.account, conversation_id, incoming_id, message_id)
+
+    def feedback(self, conversation_id: int, as_of: int | None = None, limit: int = 100) -> dict:
+        return feedback_summary(self.db, self.account, conversation_id, self._time(as_of), self._limit(limit, 500))
 
     def evidence(self, claim_id: int, limit: int = 20, before_id: int | None = None,
                  message_id: int | None = None) -> list[dict]:

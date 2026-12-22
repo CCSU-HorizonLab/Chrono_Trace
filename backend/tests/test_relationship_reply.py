@@ -264,6 +264,35 @@ def test_personalized_hint_uses_only_wording_not_decision_or_other_chat(db, styl
     assert "不了" not in row[0] and "谢谢你" not in row[0]
 
 
+def test_generated_style_manifest_and_observation_reach_feedback_stats(db, style_case, monkeypatch):
+    from app.services.realtime.suggestion_observer import record_observation
+
+    case = style_case
+    indexer = SimpleNamespace(ensure_contact_index=lambda **kw: {"status": "pending"})
+    builder = context_builder.RagContextBuilder(store=RagStore(db), indexer=indexer)
+    monkeypatch.setattr(context_builder, "get_context_builder", lambda: builder)
+    monkeypatch.setattr(case.engine, "_get_active_model", lambda: LOCAL)
+
+    def reply(model, text, **kw):
+        assert "首句更短" in text
+        return json.dumps({"reply": "", "summary": "简短回复", "speeches": ["发我看看", "我先看看"]})
+
+    monkeypatch.setattr(case.engine, "_call_api", reply)
+    result = case.engine.generate("manual_request", "maintain", case.context)
+    assert result.rag_context["graph_style"]["scene"] == "request"
+    sid = db.execute(
+        """INSERT INTO realtime_suggestions(account_wxid,batch_id,trigger_type,intent,summary,speeches,created_at)
+           VALUES('a','test','manual_request','maintain',?,?,?)""",
+        (result.summary, json.dumps(result.speeches), case.at),
+    ).lastrowid
+    builder.attach_log_to_suggestion(result.rag_log_id, sid)
+    for event in ("shown", "rewritten"):
+        record_observation(db, suggestion_id=sid, event_type=event, account_wxid="a")
+    report = case.graph.feedback(case.a)
+    assert report["included"] == 1 and report["groups"]["style_only"]["rewritten"] == 1
+    assert case.graph.feedback(case.b)["reviewed"] == 0
+
+
 @pytest.mark.parametrize("setting,value", [
     ("relationship_graph_mode", "graph"), ("relationship_graph_mode", "off"),
     ("rag_enabled", False), ("rag_privacy_mode", "strict"), ("rag_cross_contact_style_enabled", False),

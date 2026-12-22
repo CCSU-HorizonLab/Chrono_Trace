@@ -376,3 +376,36 @@ def test_dense_handoff_history_uses_bounded_projection(db):
         assert len(result) == 30 and len({r["object_id"] for r in result}) == 15
     finally:
         db.set_progress_handler(None, 0)
+
+
+def test_idle_checks_and_small_backfill_seek_directly_to_each_cursor(db):
+    """未 ANALYZE 的分组导入库也只能按每个会话的游标查找，避免每轮扫描其他人的历史。"""
+    from app.services.relationship_graph.extract import VERSION
+
+    g = RelationshipGraph("a")
+    for i in range(80):
+        chat(db, f"user{i}", f"联系人{i}")
+    db.execute(
+        """WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<32000)
+           INSERT INTO messages(conversation_id,talker,is_sender,message_type,content,timestamp,created_at)
+           SELECT 1+(i-1)/400,'other',i%2,1,'问候',i,1 FROM n"""
+    )
+    db.execute("INSERT INTO graph_checkpoint SELECT id,'a',id*400,? FROM conversations", (VERSION,))
+    # 每千条 SQLite 虚拟机指令回调一次。限额对正常索引查找宽松，对错误的全量扫描敏感。
+    remaining = 100
+
+    def progress():
+        nonlocal remaining
+        remaining -= 1
+        return remaining < 0
+
+    db.set_progress_handler(progress, 1000)
+    try:
+        assert not g.pending_conversations()
+        assert g.build_batch(1)["processed"] == 0
+        say(db, 45, "咱俩是同学", 12)
+        assert g.pending_conversations() == [45]
+        assert g.build_batch(45)["processed"] == 1
+        assert not g.pending_conversations()
+    finally:
+        db.set_progress_handler(None, 0)

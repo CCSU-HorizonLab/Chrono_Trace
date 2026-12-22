@@ -110,7 +110,7 @@ def _caught_up(db, account, cid, at):
         """SELECT 1 FROM graph_checkpoint p
            WHERE p.account_wxid=? AND p.conversation_id=? AND p.version=?
              AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id=p.conversation_id
-                 AND m.id>p.last_message_id AND m.message_type=1 AND m.timestamp<=?)""",
+                 AND m.id>p.last_message_id AND m.message_type IN (1,42) AND m.timestamp<=?)""",
         (account, cid, VERSION, at),
     ).fetchone() is not None
 

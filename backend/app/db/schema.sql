@@ -1081,6 +1081,10 @@ CREATE INDEX IF NOT EXISTS idx_qa_query_log_conv
 ON qa_query_log(conversation_id, created_at DESC);
 
 -- 人物关系图谱。身份键按账号隔离，展示名不参与唯一性判断。
+-- 按入库 ID 续扫。时间索引无法跳过已处理的历史，按消息类型检索则会读到其他会话。
+CREATE INDEX IF NOT EXISTS idx_graph_message_cursor ON messages(conversation_id,id)
+WHERE message_type IN (1,42);
+
 CREATE TABLE IF NOT EXISTS graph_node (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     account_wxid TEXT NOT NULL CHECK (length(trim(account_wxid)) > 0),

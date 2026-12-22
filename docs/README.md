@@ -9,6 +9,7 @@
 ## 当前文档
 
 - [人物关系图谱驱动的聊天辅助应用设计与实现](thesis/README.md)　毕设设计稿、交互示例、数据模型、开发路线与对照实验计划。
+- [图片与表情语境分析 PRD](thesis/media-analysis-prd.md)　从一张表情回看上下文，从相似场景查看本人如何回复，含媒体模块交接与验收。
 
 - [RAG v4 分阶段改造计划](rag-v4-improvement-plan.md)：产品和工程改造项与口径（P0.3 人工回归集仍在待办，前置是使用数据积累）。
 - [RAG v4 后评估报告](rag-v4-post-evaluation-report.md)：运行数据、已验证结论和未验证风险。

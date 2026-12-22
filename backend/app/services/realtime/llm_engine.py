@@ -690,7 +690,8 @@ class LLMSuggestionEngine(SuggestionParsingMixin, LlmClientMixin, SuggestionEngi
             ids = manifest["graph_claim_ids"]
             return {
                 "state": "relationship_graph",
-                "label": "已参考交接与分工记录",
+                "label": ("已参考交接与分工记录" if manifest["graph_kind"] == "handoff"
+                          else "已参考双方关系记录"),
                 "hit_count": int((debug or {}).get("rag_hit_count") or 0) + len(ids),
                 "referenced_count": len(manifest.get("document_ids") or []) + len(ids),
                 "graph_kind": manifest["graph_kind"],
@@ -1579,17 +1580,20 @@ class LLMSuggestionEngine(SuggestionParsingMixin, LlmClientMixin, SuggestionEngi
             heading = "\n【关系图谱参考】"
             remaining = relationship_context.PROMPT_LIMIT - len("\n".join(parts)) - len(heading) - 1
             graph_ref, reason = relationship_context.for_reply(
-                context, purified["chat_window"], model_config, remaining,
+                context, purified["chat_window"], model_config, remaining, direct=is_direct_reply,
             )
             if graph_ref:
                 if no_hit_range is not None:
-                    parts[no_hit_range] = ["\n普通记忆未命中。可按图谱提示核实分工，不要补充其他历史细节。"]
+                    parts[no_hit_range] = ["\n普通记忆未命中。仅参考图谱提示，不要补充其他历史细节。"]
                 elif fact_guard_index is not None:
                     parts[fact_guard_index] = "  仅按检索记录和图谱提示回答，未覆盖的细节须说明未知。"
                 parts.insert(-1, heading + graph_ref.text)
                 sent_blocks.append("relationship_graph")
             elif reason:
                 excluded_reasons.append({"kind": "relationship_graph", "reason": reason})
+                guard = "\n【判断边界】聊天频率不能说明关系亲疏。原因未知，不要猜测线下生活或动机。"
+                if reason == "unknown_frequency_cause" and len(guard) <= remaining:
+                    parts.insert(-1, guard)
         prompt = "\n".join(parts)
         total_chars = len(prompt)
         _print(f"[LLM Engine] 📏 Prompt 总长度: {total_chars} 字符")

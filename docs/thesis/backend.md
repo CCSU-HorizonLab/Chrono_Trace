@@ -38,6 +38,8 @@
 
 设置 `relationship_graph_mode` 默认 `graph`，可用 `off` 回放原链路。仅明确配置为本机回环地址且开启记忆时参与建议，严格隐私、远端或未知地址一律跳过。只在原有用户提示剩余的 3000 字符预算中整条加入，新增正文最多 220 字符，不截断原提示。命中后 `rag_context` 返回 `graph_kind`、`graph_claim_ids` 和 `graph_message_ids`，按主张 ID 调用 `get_relationship_evidence` 核对。发送清单保留 ID 和提示哈希，含图谱的提示不落诊断快照。标记反映模型实际收到的材料，无法证明模型采纳了哪一条。
 
+**关系问答。** 仅在直接回复用户本人的任务里，支持询问双方关系和线上联系减少。只查当前私聊有明确陈述、尚无结束证据的身份，最多三种。对于“最近聊天变少了，是不是疏远了？”，仅把有出处的同住、室友或合租作为当时背景，提醒模型核实现状。缺少证据时只提示原因未知，不能把聊天频率解释成感情变化。普通改写、群聊提问和可发送话术都不使用这类提示。这里限制的是新增图谱通道，既有记忆检索仍遵循原有策略。
+
 **验证。** 用 `python -m pytest -q backend/tests/test_relationship_graph.py backend/tests/test_relationship_worker.py backend/tests/test_relationship_reply.py` 运行[隔离库测试](../../backend/tests/test_relationship_graph.py)和[建议测试](../../backend/tests/test_relationship_reply.py)。覆盖跨账号拒绝、两人多种关系、有效期、同名改绑、删源、迟到消息、局部重扫、故障回滚、桥接调用、提示预算与发送清单。生成测试替换模型调用，不代表模型回答的准确率。
 
 ## 工程边界

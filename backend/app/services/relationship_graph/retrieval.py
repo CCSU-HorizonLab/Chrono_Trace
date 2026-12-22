@@ -23,6 +23,63 @@ _EDIT = {"改稿", "修改", "修订"}
 _NAME = re.compile(r"(?:[\u4e00-\u9fff]{2,5}|[a-zA-Z]{2,12})")
 # 时间范围只影响主动推荐联系人，历史时间线保留全部交接。
 FRESH_SECONDS = 90 * 86400
+_QUIET = re.compile(r"(?:聊(?:天)?|消息|联系|微信|说话|发信息).{0,8}(?:少|变冷|减少|变淡|不如以前|下降)|"
+                    r"(?:很少|好久没|不怎么|没怎么|不再|不太)(?:发消息|聊|联系|说话)|疏远|关系淡了")
+_RELATION = re.compile(r"(?:我们俩?|咱俩|我俩|我和[他她]|[他她]和我)(?:现在|目前)?"
+                       r"(?:还|曾经)?(?:算|是|是不是|算不算)?(?:什么关系|同事|同学|室友|朋友|同桌|邻居|队友|合伙人|合作搭档|合租|同住)")
+_LIVING = frozenset(("合租", "室友", "同住"))
+_ROLES = _LIVING | {"同事", "同学", "朋友", "同桌", "邻居", "队友", "合伙人", "合作搭档"}
+
+
+def relationship_question(text: str) -> str:
+    if not text or len(text) > 200 or any(w in text for w in (
+            "别提", "不要提", "不参考", "他和她", "她和他", "他们", "她们", "群里", "群聊", "群消息",
+            "润色", "翻译", "改写", "写一篇", "新闻", "公众号")):
+        return ""
+    if _QUIET.search(text):
+        return "frequency"
+    if _RELATION.search(text) and any(w in text for w in ("什么关系", "吗", "么", "？", "?", "是不是", "算不算")):
+        return "relation"
+    return ""
+
+
+def relation_reference(db, account, cid, question, at) -> Reference | None:
+    """仅供本人直接提问时参考。线上变少不能推断原因，包括已存在同住证据时。"""
+    kind = relationship_question(question)
+    if not kind or not _caught_up(db, account, cid, at):
+        return None
+    requested = {r for r in _ROLES if r in question}
+    allowed = _LIVING if kind == "frequency" else requested or _ROLES
+    # 筛选仅需最后一条的几类直接关系，不展开第三人网络。结束与确认同秒时取结束。
+    rows = db.execute(
+        """WITH recent AS (
+               SELECT r.relation,r.action,e.claim_id,e.message_id,e.message_time,
+                      row_number() OVER (PARTITION BY r.relation ORDER BY e.message_time DESC,
+                                         r.action='end' DESC,e.message_id DESC) AS pos
+               FROM graph_visible_evidence e JOIN graph_relation_signal r
+                 ON e.account_wxid=r.account_wxid AND e.claim_id=r.claim_id AND e.message_id=r.message_id
+               WHERE e.account_wxid=? AND e.conversation_id=? AND e.message_time<=?
+                 AND e.state='active' AND e.revision=1
+           ) SELECT * FROM recent WHERE pos=1 ORDER BY message_time DESC,message_id DESC""",
+        (account, cid, at),
+    )
+    matches = [r for r in rows if r["relation"] in allowed]
+    if kind == "frequency":
+        # 结束“合租”后不能靠更老的“室友”记录继续推荐同住背景。
+        if not matches or any(r["action"] == "end" and r["message_time"] == matches[0]["message_time"]
+                              for r in matches):
+            return None
+        matches = matches[:1]
+        text = (f"当前私聊曾明确提到「{matches[0]['relation']}」。这是当时的背景，现状需核实。"
+                "线下沟通只是可能性，不要断言聊天减少的原因，也不能据此认定疏远或亲密。")
+    else:
+        matches = [r for r in matches if r["action"] != "end"][:3]
+        if not matches:
+            return None
+        roles = "、".join(r["relation"] for r in matches)
+        text = (f"当前私聊中有过以下身份陈述「{roles}」。仅说明曾这样表述，现状需核实。"
+                "不能由此推断双方心意、亲密程度或其他身份。")
+    return Reference(kind, text, tuple(r["claim_id"] for r in matches), tuple(r["message_id"] for r in matches))
 
 
 def is_handoff_question(text: str) -> bool:

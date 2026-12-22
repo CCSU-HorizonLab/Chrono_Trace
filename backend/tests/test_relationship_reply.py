@@ -173,3 +173,52 @@ def test_unrelated_question_skips_database_and_lookup_fault_degrades(case, monke
     case.context["user_context"] = ASK
     assert "周宁" not in prompt(case) and len(calls) == 1
     assert {"kind": "relationship_graph", "reason": "unavailable"} in case.context["_rag_sent_manifest"]["excluded"]
+
+
+def test_message_frequency_is_not_evidence_of_closeness_or_offline_life(db, case):
+    case.context["user_context"] = "最近聊天变少了，是不是疏远了？"
+    case.context["retrieval_context"] = {"no_hit_guard": True}
+    text = prompt(case)
+    assert "原因未知" in text and "合租" not in text and "同住" not in text
+    assert not case.context["_rag_sent_manifest"]["graph_claim_ids"]
+    say(db, case.a, "咱俩是室友", case.at - 40)
+    mid = say(db, case.a, "咱俩开始合租了", case.at - 20)
+    case.graph.build_batch(case.a)
+    text = prompt(case)
+    assert "「合租」" in text and "只是可能性" in text and "核实分工" not in text
+    badge = case.engine._build_rag_context_summary(case.context)
+    assert badge["label"] == "已参考双方关系记录" and badge["graph_message_ids"] == [mid]
+    assert "合租" not in prompt(case, {"api_base_url": "https://example.invalid"})
+    say(db, case.a, "咱俩结束合租了", case.at - 1, True)
+    case.graph.build_batch(case.a)
+    text = prompt(case)
+    assert "原因未知" in text and "室友" not in text and "合租" not in text
+
+
+def test_relation_only_uses_direct_current_statements_in_this_chat(db, case):
+    say(db, case.a, "咱俩是朋友", case.at - 50)
+    say(db, case.a, "咱俩是同学", case.at - 40, True)
+    say(db, case.a, "咱俩是同事", case.at + 3600)
+    say(db, case.b, "咱俩是邻居", case.at - 30)
+    for c in (case.a, case.b):
+        case.graph.build_batch(c)
+    case.context["user_context"] = "我们现在什么关系？"
+    text = prompt(case)
+    assert "「同学、朋友」" in text and "同事" not in text and "邻居" not in text and "周宁" not in text
+    assert len(case.context["_rag_sent_manifest"]["graph_claim_ids"]) == 2
+    case.context["user_context"] = "我和他还是同学吗？"
+    assert "「同学」" in prompt(case)
+    say(db, case.a, "我和你不再是同学了", case.at - 40)
+    case.graph.build_batch(case.a)
+    assert "图谱参考" not in prompt(case)
+
+
+@pytest.mark.parametrize("question", [
+    "他们联系少了，是不是疏远了？", "我想润色一下这句，最近聊天少了", "群里消息少了，怎么回事？",
+    "我们俩是室友，怎么回复她？", "今天吃什么？",
+])
+def test_no_private_living_context_for_third_parties_or_sendable_speeches(db, case, question):
+    say(db, case.a, "我俩开始合租了", case.at - 20)
+    case.graph.build_batch(case.a)
+    case.context["user_context"] = question
+    assert "图谱参考" not in prompt(case)

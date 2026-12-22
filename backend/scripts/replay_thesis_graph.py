@@ -42,6 +42,8 @@ class Case:
 
 CASES = (
     Case("handoff", kind="handoff", marker="「周宁」"),
+    Case("split_handoff", kind="handoff", marker="「周宁」"),
+    Case("split_deleted"), Case("split_interrupted"), Case("split_incomplete"),
     Case("budget", "活动预算表找谁审核？", "handoff", "涉及审核"),
     Case("video", "晚会视频找谁剪辑？", "handoff", "涉及剪辑"),
     Case("ambiguous"), Case("received_only"), Case("late_receipt"),
@@ -49,6 +51,7 @@ CASES = (
     Case("wrong_duty", "展板找谁印刷？"),
     Case("unrelated", "怎么回？", incoming="路上注意安全"),
     Case("roles", "我们现在什么关系？", "relation", "同学、朋友"),
+    Case("split_roles", "我们现在什么关系？", "relation", "同学、朋友"),
     Case("living", "最近聊天变少了，是不是疏远了？", "frequency", "只是可能性"),
     Case("ended", "最近聊天变少了，是不是疏远了？", marker="原因未知"),
     Case("no_background", "最近联系少了，怎么回事？", marker="原因未知"),
@@ -89,6 +92,14 @@ def _seed(db, case):
             say(sender, "咱俩结束合租了", -500, True)
     elif case.name == "roles":
         gold = [say(sender, "我们俩是朋友", -50), say(sender, "咱俩是同学", -30, True)]
+    elif case.name == "split_roles":
+        gold = [say(sender, "我们俩是朋友", -50), say(sender, "咱俩", -38, True),
+                say(sender, "是同学", -30, True)]
+    elif case.name.startswith("split_"):
+        gold = [say(sender, "我把展板源文件", -210), say(sender, "交给周宁了", -200),
+                say(recipient, "收到小林的源文件了", -105),
+                say(recipient, "展板改稿找我", 1 if case.name == "split_incomplete" else -100)]
+        say(other, "展板标题怎么改？活动预算表谁审核？", -60)
     elif case.name in ("style", "override", "sparse"):
         for cid in (sender, recipient, other):
             for i in range(2 if case.name == "sparse" else 8):
@@ -113,11 +124,16 @@ def _seed(db, case):
         graph.correct(claim, 1, reject=True)
     if case.name == "deleted":
         db.execute("DELETE FROM messages WHERE id=?", (gold[1],))
+    if case.name == "split_deleted":
+        db.execute("DELETE FROM messages WHERE id=?", (gold[2],))
+    if case.name == "split_interrupted":
+        say(sender, "等一下", -205, True)
+        graph.build_batch(sender)
     return sender, gold if case.kind else []
 
 
-def _flat(db, question):
-    """相同账号和时间范围的独立文本检索，只测 top-2 证据覆盖，不向模型发送原文。"""
+def _flat(db, question, k):
+    """同一任务按标准原文条数给出相同检索名额，不向模型发送原文。"""
     def terms(text):
         words = re.findall(r"[\w]+", text.casefold())
         return {w[i:i + 2] for w in words for i in range(len(w) - 1)}
@@ -132,7 +148,28 @@ def _flat(db, question):
         score = len(query & terms(row["content"]))
         if score:
             hits.append((score, row["timestamp"], row["id"]))
-    return [r[2] for r in sorted(hits, reverse=True)[:2]]
+    return [r[2] for r in sorted(hits, reverse=True)[:k]]
+
+
+def _sources(db, manifest):
+    """逐条按主张和锚点核对前半句。只比较 ID 集合会漏掉前半句错配。"""
+    ids = manifest["graph_message_ids"]
+    claims = manifest["graph_claim_ids"]
+    prefixes = manifest.get("graph_prefix_ids") or []
+    sources = [*ids, *(p for p in prefixes if p is not None)]
+    if len(ids) != len(claims) or (prefixes and len(prefixes) != len(ids)):
+        return sources, False
+    for i, (claim, mid) in enumerate(zip(claims, ids)):
+        row = db.execute(
+            """SELECT f.prefix_id FROM graph_visible_evidence e
+               LEFT JOIN graph_statement_context f USING(account_wxid,claim_id,message_id)
+               WHERE e.account_wxid='trial' AND e.claim_id=? AND e.message_id=?
+                 AND e.message_time<=? AND e.state='active'""",
+            (claim, mid, AT),
+        ).fetchone()
+        if not row or row["prefix_id"] != (prefixes[i] if prefixes else None):
+            return sources, False
+    return sources, True
 
 
 def _render(db, engine, case, cid, mode):
@@ -165,7 +202,7 @@ def run(repeat=1):
     from app.services.relationship_graph.extract import VERSION
 
     engine = LLMSuggestionEngine()
-    report = {"fixture_version": 1, "extractor_version": VERSION, "as_of": AT, "repeat": repeat,
+    report = {"fixture_version": 2, "extractor_version": VERSION, "as_of": AT, "repeat": repeat,
               "model_calls": 0, "tasks": [], "groups": {}, "failures": []}
     timings = {group: [] for group in GROUPS}
     for case in CASES:
@@ -176,7 +213,7 @@ def run(repeat=1):
             cid, gold = _seed(db, case)
             entry = {"id": case.name, "gold": gold, "groups": {}}
             if case.kind == "handoff":
-                entry["flat_top2"] = _flat(db, case.question)
+                entry["flat_top_k"] = _flat(db, case.question, len(gold))
             report["tasks"].append(entry)
             with patch.object(connection, "get_db", return_value=db):
                 for group, mode in GROUPS.items():
@@ -185,21 +222,16 @@ def run(repeat=1):
                         text, manifest, ms = _render(db, engine, case, cid, mode)
                         timings[group].append(ms)
                         ids = manifest["graph_message_ids"]
+                        sources, available = _sources(db, manifest)
                         style = bool(manifest["graph_style"])
                         expected = gold if group != "A" else []
                         should_style = group == "C" and case.name == "style"
                         check_marker = case.marker and (should_style if case.name == "style" else group != "A")
                         errors = []
                         expected_kind = case.kind if expected else None
-                        if sorted(ids) != sorted(expected) or manifest["graph_kind"] != expected_kind:
+                        if sorted(sources) != sorted(expected) or manifest["graph_kind"] != expected_kind:
                             errors.append("evidence")
-                        if len(ids) != len(manifest["graph_claim_ids"]) or any(
-                            not db.execute(
-                                """SELECT 1 FROM graph_visible_evidence WHERE account_wxid='trial'
-                                   AND claim_id=? AND message_id=? AND message_time<=? AND state='active'""",
-                                (claim, mid, AT),
-                            ).fetchone() for claim, mid in zip(manifest["graph_claim_ids"], ids)
-                        ):
+                        if not available:
                             errors.append("source_unavailable")
                         if style != should_style or (check_marker and case.marker not in text):
                             errors.append("rendering")
@@ -209,7 +241,8 @@ def run(repeat=1):
                             errors.append("unexpected_identity")
                         if case.question not in text or len(text) > 3000:
                             errors.append("budget_or_input")
-                        current = {"messages": ids, "claims": manifest["graph_claim_ids"], "style": style,
+                        current = {"messages": ids, "prefixes": manifest.get("graph_prefix_ids") or [],
+                                   "sources": sources, "claims": manifest["graph_claim_ids"], "style": style,
                                    "chars": len(text), "hash": manifest["prompt_hash"], "errors": errors}
                         if result and result != current:
                             errors.append("non_repeatable")
@@ -224,19 +257,21 @@ def run(repeat=1):
         report["groups"][group] = {
             "runs": len(ms), "p50_ms": round(statistics.median(ms), 3),
             "p95_ms": round(sorted(ms)[math.ceil(.95 * len(ms)) - 1], 3),
-            "evidence_tasks": sum(bool(r["messages"]) for r in records),
+            "evidence_tasks": sum(bool(r["sources"]) for r in records),
             "style_tasks": sum(r["style"] for r in records),
             "max_chars": max(r["chars"] for r in records),
-            "exact_sources": sum(sorted(t["groups"][group]["messages"]) == sorted(t["gold"]) for t in positives),
+            "exact_sources": sum(sorted(t["groups"][group]["sources"]) == sorted(t["gold"])
+                                 and "source_unavailable" not in t["groups"][group]["errors"] for t in positives),
             "positive_tasks": len(positives),
-            "unexpected_sources": sum(bool(t["groups"][group]["messages"]) for t in negatives),
+            "unexpected_sources": sum(bool(t["groups"][group]["sources"]) for t in negatives),
             "negative_tasks": len(negatives),
         }
-    cross_chat = [t for t in report["tasks"] if "flat_top2" in t]
+    cross_chat = [t for t in report["tasks"] if "flat_top_k" in t]
     report["cross_chat"] = {
         "tasks": len(cross_chat),
-        "flat_complete": sum(sorted(t["flat_top2"]) == sorted(t["gold"]) for t in cross_chat),
-        "graph_complete": sum(sorted(t["groups"]["B"]["messages"]) == sorted(t["gold"]) for t in cross_chat),
+        "flat_complete": sum(sorted(t["flat_top_k"]) == sorted(t["gold"]) for t in cross_chat),
+        "graph_complete": sum(sorted(t["groups"]["B"]["sources"]) == sorted(t["gold"])
+                              and "source_unavailable" not in t["groups"]["B"]["errors"] for t in cross_chat),
     }
     return report
 
@@ -259,9 +294,9 @@ def main():
         for group, values in report["groups"].items():
             print(group, GROUPS[group], values)
         for task in report["tasks"]:
-            if "flat_top2" in task:
-                print(task["id"], "标准来源", task["gold"], "文本前两条", task["flat_top2"],
-                      "图谱来源", task["groups"]["B"]["messages"])
+            if "flat_top_k" in task:
+                print(task["id"], "标准来源", task["gold"], f"文本前{len(task['gold'])}条", task["flat_top_k"],
+                      "图谱来源", task["groups"]["B"]["sources"])
         print("失败项", report["failures"])
     return int(bool(report["failures"]))
 

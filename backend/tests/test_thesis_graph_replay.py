@@ -27,14 +27,42 @@ def test_replay_is_offline_repeatable_and_has_independent_negative_cases(monkeyp
     assert result["groups"]["C"]["style_tasks"] == 1
     for group in ("B", "C"):
         metrics = result["groups"][group]
-        assert metrics["exact_sources"] == metrics["positive_tasks"] == 5
-        assert metrics["negative_tasks"] >= 10 and metrics["unexpected_sources"] == 0
+        assert metrics["exact_sources"] == metrics["positive_tasks"] == 7
+        assert metrics["negative_tasks"] == 16 and metrics["unexpected_sources"] == 0
         assert metrics["runs"] == 2 * len(replay_thesis_graph.CASES)
-    assert result["cross_chat"]["tasks"] == 3
+    assert result["cross_chat"]["tasks"] == 4
     assert result["cross_chat"]["flat_complete"] >= 1
-    assert result["cross_chat"]["graph_complete"] == 3
+    assert result["cross_chat"]["graph_complete"] == 4
+    tasks = {t["id"]: t for t in result["tasks"]}
+    split = tasks["split_handoff"]
+    assert len(split["gold"]) == 4 and split["groups"]["B"]["prefixes"] == split["gold"][::2]
+    assert split["groups"]["B"]["messages"] == split["gold"][1::2]
+    assert tasks["split_roles"]["groups"]["C"]["prefixes"] == [tasks["split_roles"]["gold"][1], None]
+    for name in ("split_deleted", "split_interrupted", "split_incomplete"):
+        assert all(not group["sources"] for group in tasks[name]["groups"].values())
     serialized = json.dumps(result, ensure_ascii=False)
     assert all(word not in serialized for word in ("小林", "周宁", "私人评价", "这份报告", "谢谢你"))
+
+
+@pytest.mark.parametrize("damage", ["missing", "truncated", "swapped"])
+def test_replay_detects_missing_and_mispaired_prefixes(monkeypatch, damage):
+    render = replay_thesis_graph._render
+
+    def broken(*args):
+        text, manifest, elapsed = render(*args)
+        prefixes = manifest["graph_prefix_ids"]
+        if prefixes:
+            manifest["graph_prefix_ids"] = {"missing": [], "truncated": prefixes[:1],
+                                            "swapped": prefixes[::-1]}[damage]
+        return text, manifest, elapsed
+
+    case = next(c for c in replay_thesis_graph.CASES if c.name == "split_handoff")
+    monkeypatch.setattr(replay_thesis_graph, "CASES", (case,))
+    monkeypatch.setattr(replay_thesis_graph, "_render", broken)
+    report = replay_thesis_graph.run()
+    assert report["cross_chat"]["graph_complete"] == 0
+    assert report["groups"]["B"]["exact_sources"] == 0
+    assert [g for _, g, errors in report["failures"] if "source_unavailable" in errors] == ["B", "C"]
 
 
 def test_benchmark_uses_only_its_temporary_database_and_exercises_resume(monkeypatch, tmp_path):

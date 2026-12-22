@@ -184,6 +184,20 @@ def test_incomplete_receipt_and_different_topic(db, case):
     assert "涉及审核" in prompt(case)
 
 
+def test_duty_end_stops_the_suggestion_without_disclosing_the_change(db, case):
+    assert "「周宁」" in prompt(case)
+    case.context["user_context"] = "周宁已经不负责展板改稿了，找谁改？"
+    assert "【关系图谱参考】" not in prompt(case)
+    case.context["user_context"] = ASK
+    say(db, case.b, "我不再负责展板改稿了", case.at - 10)
+    case.graph.build_batch(case.b)
+    text = prompt(case)
+    assert all(token not in text for token in ("周宁", "不再负责", "【关系图谱参考】"))
+    manifest = case.context["_rag_sent_manifest"]
+    assert not manifest["graph_claim_ids"] and not manifest["graph_message_ids"]
+    assert {"kind": "relationship_graph", "reason": "insufficient_evidence"} in manifest["excluded"]
+
+
 def test_unrelated_question_skips_database_and_lookup_fault_degrades(case, monkeypatch):
     calls = []
 

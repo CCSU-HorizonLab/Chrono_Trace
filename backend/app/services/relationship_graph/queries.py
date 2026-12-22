@@ -9,7 +9,7 @@ from functools import wraps
 
 from .behavior import compare_behavior, example
 from .feedback import feedback_summary
-from .handoff import handoff_people, matched_handoffs
+from .handoff import duty_ends, handoff_people, matched_handoffs
 from .identity import AliasDirectory, normalize_label
 from .periods import relationship_periods
 
@@ -226,7 +226,7 @@ class GraphQueries:
         when = self._time(as_of)
         projection, extra = self._event_projection(left_id, when)
         # 两人各有上千件独立事件时，逐条回查另一方会反复扫描。先一次性求出共同事件集合。
-        return [dict(row) for row in self.db.execute(
+        rows = [dict(row) for row in self.db.execute(
             f"""WITH {projection}, shared AS (
                    SELECT shared_id FROM projected
                    WHERE :right IS NOT NULL AND account_wxid=:account AND state='active'
@@ -247,6 +247,12 @@ class GraphQueries:
             {**extra, "account": self.account, "left": left_id, "right": right_id,
              "ts": ts, "key": key, "at": when, "count": self._limit(limit)},
         )]
+        receipts = [r["claim_id"] for r in rows if r["predicate"].startswith("接收并负责")]
+        endings = duty_ends(self.db, self.account, receipts, when)
+        for row in rows:
+            if row["claim_id"] in endings:
+                row["duty_end"] = endings[row["claim_id"]]
+        return rows
 
     @_read_snapshot
     def periods(self, conversation_id: int, as_of: int | None = None,

@@ -26,6 +26,88 @@ _RECEIVED = re.compile(
 )
 _GENERIC = {"文件", "源文件", "资料", "表格", "照片", "视频", "文档", "初稿", "样稿", "清单", "稿件"}
 DUTIES = ("改稿", "修改", "排版", "更新", "校对", "审核", "修订", "对接", "汇总", "整理", "印刷", "制作", "设计", "维护", "剪辑")
+EDIT_DUTIES = frozenset(("改稿", "修改", "修订"))
+_DROP_TASK = re.compile(
+    r"我(?:现在|已经|目前|已)?(?:不再负责(?P<stopped>[\w·]{2,26}?)了?|不负责(?P<ended>[\w·]{2,26})了)"
+    r"|(?P<task>[\w·]{2,26}?)(?:目前|已经|现在|已)?(?:不再由我负责了?|不归我管了|不由我负责了)"
+)
+_SPECIFIC_ITEM = re.compile(_ITEM, re.I)
+
+
+def item_topic(item: str) -> str:
+    return re.sub(r"(?:源文件|文件|资料|文档)$", "", item)
+
+
+def parse_duty_end(text: str) -> tuple[str, str] | None:
+    """只认本人明确说出的资料或项目和卸任。无具体分工时须有明确的资料名。"""
+    if (not isinstance(text, str) or len(text) > 80 or "不" not in text
+            or not (match := _DROP_TASK.fullmatch(text.strip().rstrip("。！!")))):
+        return None
+    task = match["stopped"] or match["ended"] or match["task"]
+    if any(w in task for w in ("我", "你", "他", "她", "不", "没", "可能", "如果", "准备", "打算",
+                                "听说", "据说", "好像", "以后", "明天", "下周", "假如", "要是", "是否", "吗")):
+        return None
+    duty = next((d for d in DUTIES if task.endswith(d)), "")
+    topic = task[:-len(duty)].removesuffix("的") if duty else task
+    if len(topic) < 2 or topic in _GENERIC or (not duty and not _SPECIFIC_ITEM.fullmatch(topic)):
+        return None
+    return "不再负责" + duty, topic
+
+
+def _duty_key(duty):
+    return "改稿" if duty in EDIT_DUTIES else duty
+
+
+def _ending_index(db, account, actors, start, at):
+    # 先从部分索引选出本页相关的变更，再核对原文。避免每条回执重扫账号下所有证据。
+    rows = db.execute(
+        """SELECT subject_id,conversation_id,object_name,predicate,claim_id,message_id,message_time
+           FROM graph_original_evidence
+           WHERE account_wxid=? AND state='active' AND subject_id=speaker_id AND object_kind='event'
+             AND message_time BETWEEN ? AND ? AND claim_id IN (
+                 SELECT id FROM graph_claim INDEXED BY idx_graph_duty_end WHERE account_wxid=? AND state='active'
+                   AND predicate GLOB '不再负责*' AND subject_id IN (SELECT value FROM json_each(?))
+             ) ORDER BY message_time,message_id""",
+        (account, start, at, account, json.dumps(sorted(actors))),
+    )
+    index = defaultdict(list)
+    for row in rows:
+        topic = normalize_label(row["object_name"])
+        duty = _duty_key(row["predicate"].removeprefix("不再负责"))
+        key = row["subject_id"], row["conversation_id"], topic, duty
+        index[key].append((row["message_time"], row["message_id"], row["claim_id"]))
+    return index
+
+
+def duty_ends(db, account, claim_ids, at):
+    """按页核对接收者本人在原私聊里稍后明确提到的同一资料和职责。"""
+    if not claim_ids:
+        return {}
+    receipts = db.execute(
+        """SELECT h.claim_id,h.actor_id,h.item,h.duty,e.conversation_id,e.message_time
+           FROM graph_handoff h JOIN graph_original_evidence e
+             ON e.account_wxid=h.account_wxid AND e.claim_id=h.claim_id AND e.message_id=h.message_id
+           WHERE h.account_wxid=? AND h.claim_id IN (SELECT value FROM json_each(?))
+             AND h.side='received' AND h.duty<>'' AND e.state='active' AND e.message_time<=?""",
+        (account, json.dumps(claim_ids), at),
+    ).fetchall()
+    if not receipts:
+        return {}
+    index = _ending_index(db, account, {r["actor_id"] for r in receipts},
+                          min(r["message_time"] for r in receipts), at)
+    ended = {}
+    for row in receipts:
+        matches = []
+        for topic in {row["item"], item_topic(row["item"])}:
+            for duty in ("", _duty_key(row["duty"])):
+                changes = index.get((row["actor_id"], row["conversation_id"], topic, duty), ())
+                pos = bisect_left(changes, (row["message_time"],))
+                if pos < len(changes):
+                    matches.append(changes[pos])
+        if matches:
+            ts, mid, key = min(matches)
+            ended[row["claim_id"]] = {"claim_id": key, "message_id": mid, "message_time": ts}
+    return ended
 
 
 @dataclass(frozen=True)

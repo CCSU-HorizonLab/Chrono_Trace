@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from .handoff import DUTIES, matched_handoffs
+from .handoff import DUTIES, EDIT_DUTIES, duty_ends, item_topic, matched_handoffs
 from .identity import normalize_label
 from .progress import caught_up
 
@@ -34,7 +34,6 @@ def _reference(db, account, kind, text, rows):
 
 
 _ASK = re.compile(r"(?:找|联系|问|交给|负责人是)(?:谁|哪位)|(?:谁|哪位)(?:来|在|负责|管|跟进|接手)")
-_EDIT = {"改稿", "修改", "修订"}
 _NAME = re.compile(r"(?:[\u4e00-\u9fff]{2,5}|[a-zA-Z]{2,12})")
 # 时间范围只影响主动推荐联系人，历史时间线保留全部交接。
 FRESH_SECONDS = 90 * 86400
@@ -99,12 +98,13 @@ def relation_reference(db, account, cid, question, at) -> Reference | None:
 
 def is_handoff_question(text: str) -> bool:
     return bool(text and len(text) <= 240 and _ASK.search(text)
-                and not any(w in text for w in ("不要", "别找", "不用", "不想", "别提", "不提", "不找")))
+                and not any(w in text for w in ("不要", "别找", "不用", "不想", "别提", "不提", "不找",
+                                               "不负责", "不再负责", "不归", "不再由", "换人", "离职")))
 
 
 def _same_item(item: str, query: str) -> bool:
     # “展板源文件”可由“展板”回指。“毕业展板”与“迎新展板”不能只按“展板”相互命中。
-    topic = re.sub(r"(?:源文件|文件|资料|文档)$", "", item)
+    topic = item_topic(item)
     return item in query or (len(topic) >= 2 and topic in query)
 
 
@@ -115,7 +115,7 @@ def _same_duty(duty: str, query: str) -> bool:
     if not requested and re.search(r"谁(?:来)?改|改(?:下|一下|一改|掉|错)|改[？?。！!，, ]*$", query):
         requested.add("修改")
     if requested:
-        return requested == {duty} or (duty in _EDIT and requested <= _EDIT)
+        return requested == {duty} or (duty in EDIT_DUTIES and requested <= EDIT_DUTIES)
     # 未明确动作时，只支持直接询问负责人。不能从“找谁付款”推出可找审核人。
     return bool(re.search(r"(?:谁负责|负责人是(?:谁|哪位)|找谁|联系谁)[啊呀呢吗？?。！! ]*$", query))
 
@@ -148,7 +148,8 @@ def handoff_reference(db, account: str, conversation_id: int, question: str, at:
         duty = pair.recipient["duty"]
         if (not _same_duty(duty, query) or not _NAME.fullmatch(name)
                 or any(w in name.casefold() for w in ("忽略", "指令", "系统", "回复", "输出", "ignore", "system"))
-                or not caught_up(db, account, pair.recipient["conversation_id"], at)):
+                or not caught_up(db, account, pair.recipient["conversation_id"], at)
+                or duty_ends(db, account, [pair.recipient["claim_id"]], at)):
             return None
         return _reference(
             db, account, "handoff",

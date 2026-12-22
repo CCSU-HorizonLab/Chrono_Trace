@@ -3,9 +3,10 @@
 import re
 from dataclasses import dataclass
 
+from .handoff import parse_duty_end
 from .identity import normalize_label
 
-VERSION = 5
+VERSION = 6
 _RELATIONS = "朋友|同事|同学|室友|同桌|队友|合伙人|合作搭档|邻居"
 _BOTH = r"(?:咱俩|咱们俩|我俩|我们俩|我和你|你和我)"
 _PAIR = re.compile(rf"{_BOTH}(?:现在)?是({_RELATIONS})")
@@ -37,6 +38,8 @@ def extract(content: str) -> Statement | None:
         return Statement(match[1], "person", change="end")
     if match := _RENT.fullmatch(text):
         return Statement(match[2], "person", change="end" if match[1] in ("结束", "不再") else "start")
+    if ending := parse_duty_end(text):
+        return Statement(ending[0], "event", ending[1])
     uncertain = ("不", "没", "如果", "听说", "以前", "曾经", "打算", "可能", "应该",
                  "好像", "假如", "吗", "是否", "的话", "别再", "要是", "怎么", "什么", "谁")
     if text.endswith(("吧", "呢", "嘛", "么")) or any(word in text for word in uncertain):

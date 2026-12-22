@@ -1132,6 +1132,8 @@ CREATE TABLE IF NOT EXISTS graph_claim (
 CREATE INDEX IF NOT EXISTS idx_graph_claim_subject ON graph_claim(account_wxid,subject_id,state,object_id);
 CREATE INDEX IF NOT EXISTS idx_graph_claim_object ON graph_claim(account_wxid,object_id,state,subject_id);
 CREATE INDEX IF NOT EXISTS idx_graph_claim_speaker ON graph_claim(account_wxid,speaker_id);
+CREATE INDEX IF NOT EXISTS idx_graph_duty_end ON graph_claim(account_wxid,subject_id)
+WHERE state='active' AND predicate GLOB '不再负责*';
 
 CREATE TABLE IF NOT EXISTS graph_evidence (
     account_wxid TEXT NOT NULL,

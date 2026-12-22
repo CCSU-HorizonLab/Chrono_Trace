@@ -47,6 +47,7 @@ CASES = (
     Case("budget", "活动预算表找谁审核？", "handoff", "涉及审核"),
     Case("video", "晚会视频找谁剪辑？", "handoff", "涉及剪辑"),
     Case("ambiguous"), Case("received_only"), Case("late_receipt"),
+    Case("duty_ended"), Case("duty_ends_later", kind="handoff", marker="「周宁」"),
     Case("rejected"), Case("deleted"), Case("other_account"),
     Case("wrong_duty", "展板找谁印刷？"),
     Case("unrelated", "怎么回？", incoming="路上注意安全"),
@@ -114,6 +115,8 @@ def _seed(db, case):
         if case.name == "received_only":
             receipt = "收到小林的展板源文件了"
         gold = [say(sender, sent, -200), say(recipient, receipt, 10 if case.name == "late_receipt" else -100)]
+        if case.name in ("duty_ended", "duty_ends_later"):
+            say(recipient, "我不再负责展板改稿了", 1 if case.name == "duty_ends_later" else -20)
         # 平铺对照能看到同一批获准消息，包括主题相近、与本次分工无关的记录。
         say(other, "展板标题怎么改？活动预算表谁审核？", -60)
     graph = RelationshipGraph("trial", db)
@@ -202,7 +205,7 @@ def run(repeat=1):
     from app.services.relationship_graph.extract import VERSION
 
     engine = LLMSuggestionEngine()
-    report = {"fixture_version": 2, "extractor_version": VERSION, "as_of": AT, "repeat": repeat,
+    report = {"fixture_version": 3, "extractor_version": VERSION, "as_of": AT, "repeat": repeat,
               "model_calls": 0, "tasks": [], "groups": {}, "failures": []}
     timings = {group: [] for group in GROUPS}
     for case in CASES:
@@ -212,7 +215,8 @@ def run(repeat=1):
             db.executescript(connection.DatabaseConnection._load_schema_sql())
             cid, gold = _seed(db, case)
             entry = {"id": case.name, "gold": gold, "groups": {}}
-            if case.kind == "handoff":
+            # 截止点反例与普通交接共用同一份金标，不重复计入跨会话检索对照。
+            if case.kind == "handoff" and case.name != "duty_ends_later":
                 entry["flat_top_k"] = _flat(db, case.question, len(gold))
             report["tasks"].append(entry)
             with patch.object(connection, "get_db", return_value=db):
@@ -235,7 +239,7 @@ def run(repeat=1):
                             errors.append("source_unavailable")
                         if style != should_style or (check_marker and case.marker not in text):
                             errors.append("rendering")
-                        if any(token in text for token in ("私人评价", "来自其他账号", "收到啦谢谢你", "收到小林")):
+                        if any(token in text for token in ("私人评价", "来自其他账号", "收到啦谢谢你", "收到小林", "不再负责")):
                             errors.append("privacy")
                         if not expected and any(token in text for token in ("「周宁」", "「陈青」", "「合租」")):
                             errors.append("unexpected_identity")

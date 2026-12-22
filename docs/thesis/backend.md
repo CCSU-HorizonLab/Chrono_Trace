@@ -18,6 +18,8 @@
 | `get_relationship_behavior_example(conversation_id, incoming_id, message_id)` | 用样例中的一对 ID 回查当前私聊。删除、隐藏或不再相邻时不返回旧样例。 |
 | `get_relationship_evidence(claim_id, limit=20, before_id=None, message_id=None)` | 按消息 ID 倒序返回来源会话、陈述人、时间和当前可见原文。可用阶段中的消息 ID 精确回查。删源或软删除后不再返回相应证据。 |
 | `get_pending_relationships(after_id=0, limit=30)` | 返回待确认的人名及已建图私聊中的同名候选。昵称、备注、显示名等只用于寻找候选。 |
+| `get_relationship_handoff_people(after_id=0, limit=30, claim_id=None)` | 默认返回重名或已失效的交接指代。传主张 ID 可复查单项。候选带私聊 ID，便于同名时打开会话核对。 |
+| `resolve_relationship_handoff(claim_id, expected_revision, person_id=None)` | 仅确认本条交接中的人名。传上次读取的 `binding_revision`，首次为 0。省略人物 ID 撤销选择，恢复自动匹配。 |
 | `correct_relationship(claim_id, expected_revision, object_id=None, reject=False)` | 不传新目标时确认当前指向，传同类型节点 ID 时改绑，传 `reject=true` 时否认。只修改该条主张，过期版本要求刷新。 |
 | `get_relationship_build_status()` | 返回后台状态、当前账号本次运行处理量、命中量、排队会话数和失败会话数。 |
 | `set_relationship_build_paused(paused)` | 暂停或恢复当前账号的后台任务。暂停在当批结束后生效，切号或下次启动以新会话继续。 |
@@ -33,6 +35,8 @@
 **交接核对。** [交接规则](../../backend/app/services/relationship_graph/handoff.py) 将私聊对方的交出、接收和明确分工保存在独立的事件与证据中。`graph_handoff` 关联原始证据。两位发言者须在各自的私聊中互相指名、名称在该账号的联系人与会话内均无歧义、资料一致、接收时间不早于交出且相距不超过七天。七天是待验证的工程初值。窗口内任一端有多个匹配时保留各自陈述。满足条件才在读取时显示成同一事件，不做不可逆合并。重名、撤回、改写或人工否认可解除关联。“接收”本身不能推出“负责改稿”。当前支持明确的资料交接句式，不覆盖任意自然语言。
 
 **身份依据。** 私聊名片仅在原始结构保留有效账号时建立“转发名片”或“收到名片”关系。日后导入同一账号的私聊，原节点可沿用。回查只返回名片占位符和消息位置，不输出名片 XML。文本提及使用同账号的显示名、昵称、备注和别名召回候选。即使匹配名唯一也不会据此直接确认关系。
+
+**同名交接。** 交接中的人名和事件节点分开纠正。`graph_handoff_resolution` 对单条来源保留版本，只接受当前账号、同一称呼匹配的可见私聊人物。选择后仍需对方提供相互指认且时间、资料相符的回执。选错人不会凭空建立共同事件。所选私聊隐藏或删除后暂停匹配，须重新核对或显式恢复自动匹配。修改或删除交接原文时撤销相应绑定记录。版本号独立于主张修订号。
 
 **增量与纠错。** 每批在同一短事务内写结果和检查点。新导入的历史消息按入库 ID 补扫，原文修改时撤回相关证据并重置受影响会话的游标。关系摘要从可见证据即时计算。第一版修订记录用于防止重跑覆盖人工更正，未开放撤销、通用推理依赖和群聊增强。
 

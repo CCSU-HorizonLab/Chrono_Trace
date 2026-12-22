@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
 from bisect import bisect_left, bisect_right
@@ -84,9 +85,9 @@ class Pair:
 def matched_handoffs(db, account: str, focus: int, at: int, *, item: str | None = None) -> list[Pair]:
     """只查询焦点人物涉及的资料，用有界时间窗排除重名、多次交接和未来证据。"""
     rows = db.execute(
-        """SELECT h.side,h.counterpart,h.item,h.duty,h.claim_id,h.message_id,
+        """SELECT h.side,h.counterpart,h.item,h.duty,h.claim_id,h.message_id,h.binding_mode,h.bound_username,
                   e.subject_id,e.subject_name,e.object_id,e.object_name,e.message_time,c.username,e.conversation_id
-           FROM graph_handoff h JOIN graph_visible_evidence e
+           FROM graph_resolved_handoff h JOIN graph_visible_evidence e
              ON e.account_wxid=h.account_wxid AND e.claim_id=h.claim_id AND e.message_id=h.message_id
            JOIN conversations c ON c.id=e.conversation_id
            WHERE h.account_wxid=:account AND e.state='active' AND e.revision=1
@@ -100,7 +101,8 @@ def matched_handoffs(db, account: str, focus: int, at: int, *, item: str | None 
     directory = AliasDirectory(db, account)
     groups = defaultdict(lambda: ([], []))
     for row in rows:
-        other = directory.unique(row["counterpart"])
+        other = (row["bound_username"] if row["binding_mode"] == "confirmed"
+                 else directory.unique(row["counterpart"]))
         if not other or other == row["username"]:
             continue
         sending = row["side"] == "sent"
@@ -124,6 +126,50 @@ def matched_handoffs(db, account: str, focus: int, at: int, *, item: str | None 
                 continue
             if focus in (row["subject_id"], other["subject_id"]):
                 result.append(Pair(row, other))
+    return result
+
+
+def handoff_people(db, account, *, after_id=0, limit=30, claim_id=None):
+    """默认仅列有歧义或失效的指代。指定主张时可复查已经确认的选择。"""
+    if type(after_id) is not int or after_id < 0 or (claim_id is not None and type(claim_id) is not int):
+        raise ValueError("交接记录或分页位置无效")
+    rows = db.execute(
+        """SELECT h.claim_id,h.actor_id,h.message_id,h.counterpart,h.item,h.side,h.binding_mode,
+                  h.binding_revision,h.bound_id,e.conversation_id,e.message_time
+           FROM graph_resolved_handoff h JOIN graph_visible_evidence e
+             ON e.account_wxid=h.account_wxid AND e.claim_id=h.claim_id AND e.message_id=h.message_id
+           WHERE h.account_wxid=? AND h.claim_id>? AND (? IS NULL OR h.claim_id=?)
+             AND e.state='active' AND e.revision=1 ORDER BY h.claim_id""",
+        (account, after_id, claim_id, claim_id),
+    )
+    directory = AliasDirectory(db, account)
+    result = []
+    for row in rows:
+        label = row["counterpart"]
+        if row["binding_mode"] == "confirmed":
+            state = "confirmed" if row["bound_id"] is not None else "unavailable"
+        elif directory.unique(label):
+            state = "unique"
+        else:
+            state = "ambiguous" if directory.matches.get(normalize_label(label)) else "unmatched"
+        if claim_id is None and state not in ("ambiguous", "unavailable"):
+            continue
+        candidates = [n for n in directory.candidates(label) if n != row["actor_id"]]
+        result.append({**dict(row), "resolution": state, "candidate_ids": candidates})
+        if len(result) == limit:
+            break
+    # 显示名相同时仍能按会话打开私聊核对。仅本人查询返回这些定位信息。
+    ids = {n for row in result for n in row["candidate_ids"]}
+    details = {
+        r["node_id"]: dict(r) for r in db.execute(
+            """SELECT n.id AS node_id,c.display_name,c.id AS conversation_id
+               FROM graph_visible_node n JOIN conversations c ON c.id=n.conversation_id
+               WHERE n.account_wxid=? AND n.id IN (SELECT value FROM json_each(?))""",
+            (account, json.dumps(sorted(ids))),
+        )
+    } if ids else {}
+    for entry in result:
+        entry["candidates"] = [details[n] for n in entry["candidate_ids"] if n in details]
     return result
 
 

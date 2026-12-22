@@ -15,6 +15,7 @@ from app.services.realtime.rag import config, context_builder
 from app.services.realtime.rag.store import RagStore
 from app.services.relationship_graph import RelationshipGraph
 from app.services.relationship_graph.retrieval import FRESH_SECONDS, handoff_reference
+from app.webview.bridge import Bridge
 from relationship_samples import chat, isolated_db as db, say
 
 LOCAL = {"api_base_url": "http://127.0.0.1:11434/v1", "model_id": "test"}
@@ -297,3 +298,80 @@ def test_missing_samples_and_unrelated_scene_keep_original_style_hint(style_case
     text = prompt(case)
     assert "偏好短句" in text and "本人对当前对象" not in text
     assert {"kind": "graph_style", "reason": "insufficient_target"} in case.context["_rag_sent_manifest"]["excluded"]
+
+
+def test_confirm_wrong_twin_then_rebind_and_undo_updates_every_read(db, case):
+    graph = case.graph
+    twin = chat(db, "twin", "周宁")
+    wrong = graph.build_batch(twin)["peer_id"]
+    right = graph.build_batch(case.b)["peer_id"]
+    sender = graph.build_batch(case.a)["peer_id"]
+    bridge = Bridge.__new__(Bridge)
+    bridge._get_active_wechat_account_wxid = lambda: "a"
+    get_people = bridge.get_relationship_handoff_people
+    resolve = bridge.resolve_relationship_handoff
+    row, = get_people()["data"]
+    key = row["claim_id"]
+    assert row["resolution"] == "ambiguous" and set(row["candidate_ids"]) == {wrong, right}
+    assert {item["conversation_id"] for item in row["candidates"]} == {twin, case.b}
+    assert row["binding_revision"] == 0 and "周宁" not in prompt(case)
+    assert resolve(key, 0, wrong)["data"]["binding_revision"] == 1
+    assert not get_people()["data"] and not graph.timeline(sender, wrong)
+    assert "周宁" not in prompt(case)  # 人工确认一个名字仍不能替代另一方回执
+    assert not resolve(key, 0, right)["ok"]
+    assert resolve(key, 1, right)["data"]["binding_revision"] == 2
+    assert resolve(key, 2, right)["data"]["binding_revision"] == 2
+    assert get_people(claim_id=key)["data"][0]["bound_id"] == right
+    assert graph.overview(sender)["edges"][0]["node_id"] == right
+    assert len(graph.timeline(sender, right)) == 2 and not graph.timeline(sender, wrong)
+    assert "「周宁」" in prompt(case) and case.context["_rag_sent_manifest"]["graph_message_ids"] == case.ids
+    db.execute("DELETE FROM graph_checkpoint")
+    for c in (case.a, case.b):
+        graph.build_batch(c)
+    assert "「周宁」" in prompt(case)
+    assert resolve(key, 2)["data"]["binding_mode"] == "auto"
+    assert get_people()["data"][0]["binding_revision"] == 3
+    assert not graph.timeline(sender, right) and "周宁" not in prompt(case)
+    assert not resolve(key, 3, sender)["ok"]
+    bridge._get_active_wechat_account_wxid = lambda: "b"
+    assert not get_people(claim_id=key)["data"] and not resolve(key, 3, right)["ok"]
+
+
+def test_hidden_or_removed_binding_never_falls_back_to_another_same_named_contact(db, case):
+    g = case.graph
+    cid = chat(db, "other", "周宁")
+    duplicate = g.build_batch(cid)["peer_id"]
+    key = g.handoff_people()[0]["claim_id"]
+    g.resolve_handoff(key, 0, duplicate)
+    db.execute("UPDATE conversations SET is_deleted=1 WHERE id=?", (cid,))
+    assert g.handoff_people()[0]["resolution"] == "unavailable" and "周宁" not in prompt(case)
+    db.execute("DELETE FROM conversations WHERE id=?", (cid,))
+    assert g.handoff_people()[0]["resolution"] == "unavailable" and "周宁" not in prompt(case)
+    assert not db.execute("PRAGMA foreign_key_check").fetchall()
+    g.resolve_handoff(key, 1)
+    assert "「周宁」" in prompt(case)
+    db.execute("UPDATE messages SET content='发错了' WHERE id=?", (case.ids[0],))
+    assert not g.handoff_people(claim_id=key)
+    assert db.execute("SELECT count(*) FROM graph_handoff_resolution").fetchone()[0] == 0
+
+
+def test_manual_choice_is_per_mention_and_excludes_other_account(db, case):
+    g = case.graph
+    twin = g.build_batch(chat(db, "twin", "周宁"))["peer_id"]
+    outsider = RelationshipGraph("b").build_batch(chat(db, "out", "周宁", "b"))["peer_id"]
+    say(db, case.a, "我把活动预算表交给了周宁。", case.at - 3)
+    g.build_batch(case.a)
+    one, two = g.handoff_people()
+    assert g.handoff_people(limit=1) == [one]
+    assert g.handoff_people(after_id=one["claim_id"]) == [two]
+    with pytest.raises(ValueError):
+        g.resolve_handoff(one["claim_id"], 0, outsider)
+    with pytest.raises(sqlite3.IntegrityError):
+        db.execute("""INSERT INTO graph_handoff_resolution(account_wxid,claim_id,revision,mode,person_id)
+                      VALUES ('a',?,1,'confirmed',?)""", (one["claim_id"], outsider))
+    g.resolve_handoff(one["claim_id"], 0, twin)
+    assert g.handoff_people() == [two]
+    g.correct(two["claim_id"], 1, reject=True)
+    assert not g.handoff_people()
+    with pytest.raises(ValueError):
+        g.resolve_handoff(two["claim_id"], 0, twin)

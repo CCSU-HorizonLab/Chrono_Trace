@@ -84,6 +84,12 @@ class RelationshipGraphApiMixin:
     def get_pending_relationships(self, after_id: int = 0, limit: int = 30):
         return self._graph_call(RelationshipGraph.pending, after_id, limit)
 
+    def get_relationship_handoff_people(self, after_id: int = 0, limit: int = 30, claim_id: int | None = None):
+        return self._graph_call(RelationshipGraph.handoff_people, after_id, limit, claim_id)
+
+    def resolve_relationship_handoff(self, claim_id: int, expected_revision: int, person_id: int | None = None):
+        return self._graph_call(RelationshipGraph.resolve_handoff, claim_id, expected_revision, person_id)
+
     def correct_relationship(self, claim_id: int, expected_revision: int,
                              object_id: int | None = None, reject: bool = False):
         return self._graph_call(RelationshipGraph.correct, claim_id, expected_revision,

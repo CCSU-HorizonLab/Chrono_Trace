@@ -9,7 +9,7 @@ from contextlib import closing
 from ...db.connection import get_db, write_transaction
 from ..wechat.contact_filters import is_excluded_contact_username
 from . import extract
-from .handoff import parse_handoff, save_signal
+from .handoff import handoff_people, parse_handoff, save_signal
 from .identity import contact_card
 from .queries import GraphQueries
 
@@ -246,3 +246,28 @@ class RelationshipGraph(GraphQueries):
                    WHERE account_wxid=? AND id=?""", (target, state, self.account, claim_id),
             )
             return {"claim_id": claim_id, "revision": expected_revision + 1, "state": state}
+
+    def handoff_people(self, after_id: int = 0, limit: int = 30, claim_id: int | None = None) -> list[dict]:
+        return handoff_people(self.db, self.account, after_id=after_id, limit=self._limit(limit), claim_id=claim_id)
+
+    def resolve_handoff(self, claim_id: int, expected_revision: int, person_id: int | None = None) -> dict:
+        """只确认这一条交接中提及的对象。传空表示撤销人工绑定，恢复自动判断。"""
+        if (type(claim_id) is not int or type(expected_revision) is not int or expected_revision < 0
+                or (person_id is not None and type(person_id) is not int)):
+            raise ValueError("交接纠错参数无效")
+        with write_transaction(self.db):
+            people = self.handoff_people(claim_id=claim_id)
+            if not people or people[0]["binding_revision"] != expected_revision:
+                raise ValueError("交接记录已变化或不可用，请刷新")
+            row = people[0]
+            if person_id is not None and person_id not in row["candidate_ids"]:
+                raise ValueError("请选择当前账号下与原文称呼匹配的私聊人物")
+            mode = "auto" if person_id is None else "confirmed"
+            revision = expected_revision
+            if (mode, person_id) != (row["binding_mode"], row["bound_id"]):
+                revision += 1
+                self.db.execute(
+                    """INSERT INTO graph_handoff_resolution(account_wxid,claim_id,revision,mode,person_id)
+                       VALUES (?,?,?,?,?)""", (self.account, claim_id, revision, mode, person_id),
+                )
+            return {"claim_id": claim_id, "binding_revision": revision, "binding_mode": mode, "bound_id": person_id}

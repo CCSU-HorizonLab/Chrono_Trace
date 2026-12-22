@@ -1170,6 +1170,30 @@ CREATE TABLE IF NOT EXISTS graph_handoff (
 CREATE INDEX IF NOT EXISTS idx_graph_handoff_item ON graph_handoff(account_wxid,item);
 CREATE INDEX IF NOT EXISTS idx_graph_handoff_actor ON graph_handoff(account_wxid,actor_id,item);
 
+-- 人名指代与事件本身分开纠正。被选人物删除后保留失效的人工选择，不能回退到同名者。
+CREATE TABLE IF NOT EXISTS graph_handoff_resolution (
+    account_wxid TEXT NOT NULL,
+    claim_id INTEGER NOT NULL,
+    revision INTEGER NOT NULL CHECK(revision > 0),
+    mode TEXT NOT NULL CHECK(mode IN ('confirmed','auto')),
+    person_id INTEGER REFERENCES graph_node(id) ON DELETE SET NULL,
+    recorded_at INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+    PRIMARY KEY(account_wxid,claim_id,revision),
+    FOREIGN KEY(account_wxid,claim_id) REFERENCES graph_handoff(account_wxid,claim_id) ON DELETE CASCADE,
+    FOREIGN KEY(account_wxid,person_id) REFERENCES graph_node(account_wxid,id)
+);
+CREATE INDEX IF NOT EXISTS idx_graph_resolution_person ON graph_handoff_resolution(person_id);
+
+CREATE VIEW IF NOT EXISTS graph_resolved_handoff AS
+SELECT h.*,coalesce(r.revision,0) AS binding_revision,coalesce(r.mode,'auto') AS binding_mode,
+       p.id AS bound_id,c.username AS bound_username
+FROM graph_handoff h
+LEFT JOIN graph_handoff_resolution r ON r.account_wxid=h.account_wxid AND r.claim_id=h.claim_id
+   AND r.revision=(SELECT max(b.revision) FROM graph_handoff_resolution b
+      WHERE b.account_wxid=h.account_wxid AND b.claim_id=h.claim_id)
+LEFT JOIN graph_visible_node p ON p.id=r.person_id AND p.account_wxid=h.account_wxid AND p.kind='person'
+LEFT JOIN conversations c ON c.id=p.conversation_id AND c.account_wxid=h.account_wxid;
+
 -- 所有读路径只接受仍可见的出处。拒绝、删源、会话隐藏均立即生效。
 CREATE VIEW IF NOT EXISTS graph_visible_evidence AS
 SELECT g.id AS claim_id, g.account_wxid, g.subject_id, g.object_id, g.speaker_id,

@@ -366,6 +366,17 @@ def test_missing_samples_and_unrelated_scene_keep_original_style_hint(style_case
     assert {"kind": "graph_style", "reason": "insufficient_target"} in case.context["_rag_sent_manifest"]["excluded"]
 
 
+def test_backfilled_ties_drop_unreliable_style_samples_and_stop_personalization(db, style_case):
+    case = style_case
+    assert "首句更短" in prompt(case)
+    for i in range(4):
+        say(db, case.a, "有空吗？", case.at - (10 - i) * 86400)
+    case.graph.build_batch(case.a)
+    assert case.graph.behavior(case.a, "request", case.at)["current"]["sample_count"] == 4
+    assert "本人对当前对象" not in prompt(case)
+    assert case.context["_rag_sent_manifest"]["graph_style"] is None
+
+
 def test_style_waits_for_backfilled_phase_and_recomputes_after_edit(db, style_case, monkeypatch):
     from app.services.relationship_graph import behavior
 

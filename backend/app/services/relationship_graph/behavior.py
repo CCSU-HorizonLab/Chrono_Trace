@@ -47,7 +47,7 @@ def _choice(scene: str, text: str) -> str:
 
 def _usable(row):
     raw = row["content"]
-    return (row["message_type"] == 1 and isinstance(raw, str) and 0 < len(raw.strip()) <= 320
+    return (row["message_type"] == 1 and isinstance(raw, str) and len(raw) <= 320 and bool(raw.strip())
             and not raw.lstrip().startswith(("<", "[图片]", "[语音]", "[视频]", "[文件]", "[动画表情]"))
             and classify_message_kind({"content": raw}) == KIND_HUMAN_CHAT)
 
@@ -60,9 +60,12 @@ def _samples(db, cid, start, stop, scene):
            ORDER BY timestamp DESC,id DESC LIMIT ?""",
         (cid, start, stop, MESSAGE_CAP + 1),
     ).fetchall()
+    # 入库 ID 无法反映同一秒内的真实发言顺序。多取的一条也参与检查采样边界上的并列。
+    counts = Counter(r["timestamp"] for r in rows)
     result = []
     for reply, incoming in zip(rows[:MESSAGE_CAP - 1], rows[1:MESSAGE_CAP]):
         if (incoming["is_sender"] != 0 or reply["is_sender"] != 1
+                or counts[incoming["timestamp"]] != 1 or counts[reply["timestamp"]] != 1
                 or not 0 < reply["timestamp"] - incoming["timestamp"] <= 1800
                 or not _usable(incoming) or not _usable(reply)
                 or scene_of(incoming["content"]) != scene):
@@ -192,14 +195,17 @@ def compare_behavior(db, account, cid, scene, at):
     }
 
 
-def example(db, account, cid, incoming_id, message_id):
+def example(db, account, cid, incoming_id, message_id, at):
     """仅返回当前账号真实私聊的一对相邻消息，重新核对原文和上下文是否仍可见。"""
+    if any(type(i) is not int or not 0 < i < 2**63 for i in (cid, incoming_id, message_id)):
+        raise ValueError("会话或样例编号无效")
     rows = db.execute(
-        """SELECT m.id,m.is_sender,m.message_type,m.timestamp,m.content
+        """SELECT m.id,m.is_sender,m.message_type,m.timestamp,substr(m.content,1,321) AS content
            FROM graph_visible_node n JOIN messages m ON m.conversation_id=n.conversation_id
            WHERE n.account_wxid=? AND n.conversation_id=? AND n.kind='person' AND m.id IN (?,?)
+             AND m.timestamp<=?
            ORDER BY m.timestamp,m.id""",
-        (account, cid, incoming_id, message_id),
+        (account, cid, incoming_id, message_id, at),
     ).fetchall()
     if len(rows) != 2:
         return None
@@ -210,9 +216,9 @@ def example(db, account, cid, incoming_id, message_id):
             or not _usable(incoming) or not _usable(reply)):
         return None
     if db.execute(
-        """SELECT 1 FROM messages WHERE conversation_id=? AND (timestamp,id)>(?,?)
-             AND (timestamp,id)<(?,?) LIMIT 1""",
-        (cid, incoming["timestamp"], incoming_id, reply["timestamp"], message_id),
+        """SELECT 1 FROM messages WHERE conversation_id=? AND timestamp BETWEEN ? AND ?
+             AND id NOT IN (?,?) LIMIT 1""",
+        (cid, incoming["timestamp"], reply["timestamp"], incoming_id, message_id),
     ).fetchone():
         return None
     return {"incoming": dict(incoming), "reply": dict(reply)}

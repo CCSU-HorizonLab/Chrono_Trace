@@ -265,8 +265,9 @@ class GraphQueries:
         return compare_behavior(self.db, self.account, conversation_id, scene, self._time(as_of))
 
     @_read_snapshot
-    def behavior_example(self, conversation_id: int, incoming_id: int, message_id: int) -> dict | None:
-        return example(self.db, self.account, conversation_id, incoming_id, message_id)
+    def behavior_example(self, conversation_id: int, incoming_id: int, message_id: int,
+                         as_of: int | None = None) -> dict | None:
+        return example(self.db, self.account, conversation_id, incoming_id, message_id, self._time(as_of))
 
     @_read_snapshot
     def feedback(self, conversation_id: int, as_of: int | None = None, limit: int = 100) -> dict:

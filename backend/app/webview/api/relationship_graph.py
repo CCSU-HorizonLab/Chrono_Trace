@@ -78,8 +78,9 @@ class RelationshipGraphApiMixin:
     def get_relationship_behavior(self, conversation_id: int, scene: str = "general", as_of: int | None = None):
         return self._graph_call(RelationshipGraph.behavior, conversation_id, scene, as_of)
 
-    def get_relationship_behavior_example(self, conversation_id: int, incoming_id: int, message_id: int):
-        return self._graph_call(RelationshipGraph.behavior_example, conversation_id, incoming_id, message_id)
+    def get_relationship_behavior_example(self, conversation_id: int, incoming_id: int, message_id: int,
+                                          as_of: int | None = None):
+        return self._graph_call(RelationshipGraph.behavior_example, conversation_id, incoming_id, message_id, as_of)
 
     def get_relationship_feedback(self, conversation_id: int, as_of: int | None = None, limit: int = 100):
         return self._graph_call(RelationshipGraph.feedback, conversation_id, as_of, limit)

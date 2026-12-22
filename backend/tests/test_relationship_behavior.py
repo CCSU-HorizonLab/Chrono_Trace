@@ -129,6 +129,60 @@ def test_private_example_checks_both_messages_on_every_read(db):
     assert not bridge.get_relationship_behavior(c, "request", NOW)["ok"] and not example(c, *ids[0])["data"]
 
 
+@pytest.mark.parametrize("at", [10, 20])
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("media", [False, True])
+def test_ties_at_either_end_are_not_decision_evidence_in_any_import_order(db, at, reverse, media):
+    g = RelationshipGraph("a")
+    c = chat(db, "lin", "林夏")
+    lines = [(REQUEST, 10, False), ("好", 20, True), ("有空吗？" if at == 10 else "不行", at, at == 20)]
+    order = reversed(lines) if reverse else lines
+    ids = {text: say(db, c, text, ts, mine) for text, ts, mine in order}
+    other = ids[lines[-1][0]]
+    if media:
+        db.execute("UPDATE messages SET message_type=3 WHERE id=?", (other,))
+    g.build_batch(c)
+    for scene in ("request", "planning", "general"):
+        assert g.behavior(c, scene, 20)["current"]["sample_count"] == 0
+    assert not g.behavior_example(c, ids[REQUEST], ids["好"])
+    db.execute("DELETE FROM messages WHERE id=?", (other,))
+    assert g.behavior(c, "request", 20)["current"]["choices"]["accept"] == 1
+    assert g.behavior_example(c, ids[REQUEST], ids["好"], 20)
+
+
+def test_clip_boundary_and_long_truncated_reply_do_not_manufacture_acceptance(db):
+    g = RelationshipGraph("a")
+    c = chat(db, "lin", "林夏")
+    extra = say(db, c, "有空吗？", 10)
+    incoming = say(db, c, REQUEST, 10)
+    reply = say(db, c, "好", 20, True)
+    for i in range(MESSAGE_CAP - 2):
+        say(db, c, "补充", 30 + i, True)
+    g.build_batch(c)
+    data = g.behavior(c, "request", 500)
+    assert data["limits"]["current_clipped"] and data["current"]["sample_count"] == 0
+    db.execute("DELETE FROM messages WHERE id=?", (extra,))
+    assert g.behavior(c, "request", 500)["current"]["sample_count"] == 1
+    db.execute("UPDATE messages SET content=? WHERE id=?", ("好" + " " * 320 + "像不行", reply))
+    g.build_batch(c)
+    assert not g.behavior(c, "request", 500)["current"]["sample_count"]
+    assert not g.behavior_example(c, incoming, reply)
+
+
+def test_example_bridge_honors_cutoff_and_rejects_invalid_ids(db):
+    bridge = Bridge.__new__(Bridge)
+    bridge._get_active_wechat_account_wxid = lambda: "a"
+    c = chat(db, "lin", "林夏")
+    first, last = say(db, c, REQUEST, 10), say(db, c, "我来", 15, True)
+    bridge.build_relationship_graph(c)
+    read = bridge.get_relationship_behavior_example
+    assert read(c, first, last, as_of=14) == {"ok": True, "data": None}
+    assert read(c, first, last, as_of=15)["data"]["reply"]["content"] == "我来"
+    assert not read(c, first, last, as_of=True)["ok"]
+    for invalid in (True, -1, 2**64, "1"):
+        assert not read(c, invalid, last)["ok"]
+
+
 def test_sample_budget_and_no_side_effects_in_callers_transaction(db):
     g = RelationshipGraph("a")
     c = chat(db, "peer", "林同学")

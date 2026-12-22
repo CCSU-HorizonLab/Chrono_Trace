@@ -16,7 +16,7 @@
 | `get_relationship_timeline(left_id, right_id=None, limit=30, before=None, as_of=None)` | 单人查看直接陈述和角色，两人查看直接关系及共同事件或组织的双方角色。用末项的 `[last_seen, claim_id]` 翻页，同一事件的角色可按 `object_id` 分组。可指定消息截止时间。 |
 | `get_relationship_periods(conversation_id, as_of=None, limit=30, before=None)` | 查看双方直接陈述的关系阶段。`complete` 表示截止时点前的消息是否已建图。返回 `periods` 和 `next_before`，后者原样用于下页。 |
 | `get_relationship_behavior(conversation_id, scene="general", as_of=None)` | 按需查看本人在当前私聊中的首句回复、同场景其他对象基线、当前差异和前期变化。 |
-| `get_relationship_behavior_example(conversation_id, incoming_id, message_id)` | 用样例中的一对 ID 回查当前私聊。删除、隐藏或不再相邻时不返回旧样例。 |
+| `get_relationship_behavior_example(conversation_id, incoming_id, message_id, as_of=None)` | 用样例中的一对 ID 回查当前私聊。历史回查可传原统计的截止时间。删除、隐藏、同秒顺序不明或不再相邻时不返回旧样例。 |
 | `get_relationship_feedback(conversation_id, as_of=None, limit=100)` | 按实际送入提示的资料，分别汇总当前私聊中已展示话术的反馈。默认核对最近 100 条，最多 500 条。 |
 | `get_relationship_evidence(claim_id, limit=20, before_id=None, message_id=None, as_of=None)` | 按消息 ID 倒序返回来源会话、陈述人、时间和当前可见原文。可用阶段中的消息 ID 精确回查。查看历史时沿用时间线的截止时间，包括翻页和精确查询。删源或软删除后不再返回相应证据。 |
 | `get_pending_relationships(after_id=0, limit=30)` | 返回待确认的人名及已建图私聊中的同名候选。昵称、备注、显示名等只用于寻找候选。 |
@@ -62,7 +62,7 @@
 
 **关系问答。** 仅在直接回复用户本人的任务里，支持询问双方关系和线上联系减少。只查当前私聊有明确陈述、尚无结束证据的身份，最多三种。对于“最近聊天变少了，是不是疏远了？”，仅把有出处的同住、室友或合租作为当时背景，提醒模型核实现状。缺少证据时只提示原因未知，不能把聊天频率解释成感情变化。普通改写、群聊提问和可发送话术都不使用这类提示。这里限制的是新增图谱通道，既有记忆检索仍遵循原有策略。
 
-**对象差异。** [统计实现](../../backend/app/services/relationship_graph/behavior.py) 将对方的消息粗分为通用交流 `general`、安排 `planning`、请求 `request`、倾诉 `support`、边界 `boundary`。只观察紧邻对方文本、相隔 1 至 1800 秒的本人第一条文本。系统通知、媒体、转账等断开配对。场景和表态都使用有限的短语规则，不能覆盖反讽、引语和复杂意图。
+**对象差异。** [统计实现](../../backend/app/services/relationship_graph/behavior.py) 将对方的消息粗分为通用交流 `general`、安排 `planning`、请求 `request`、倾诉 `support`、边界 `boundary`。只观察紧邻对方文本、相隔 1 至 1800 秒的本人第一条文本。两条原文各不超过 320 字符。系统通知、媒体、转账等断开配对。任一端同秒还有消息时无法确认顺序，整对排除，采样截断处也检查同秒并列。场景和表态都使用有限的短语规则，不能覆盖反讽、引语和复杂意图。
 
 - 先取最近 90 天，遇到明确开始或结束的关系阶段就从该时点重新取样。另取此前最多 90 天作比较，`window` 给出实际范围和切分原因。90 天是采样上限，不代表发生了关系转折。
 - 当前私聊仍有截止时间内的消息待处理时，返回 `status=graph_pending`，可先看本人样例和临时计数。此时不读取对照私聊，不计算差异，不向建议注入个性化提示。建图追上或原文修订后重新计算。

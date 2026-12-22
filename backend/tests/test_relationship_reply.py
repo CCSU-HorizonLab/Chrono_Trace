@@ -300,6 +300,36 @@ def test_missing_samples_and_unrelated_scene_keep_original_style_hint(style_case
     assert {"kind": "graph_style", "reason": "insufficient_target"} in case.context["_rag_sent_manifest"]["excluded"]
 
 
+def test_style_waits_for_backfilled_phase_and_recomputes_after_edit(db, style_case, monkeypatch):
+    from app.services.relationship_graph import behavior
+
+    case = style_case
+    g, cid = case.graph, case.a
+    say(db, cid, "我俩结束合租了", case.at + 3600)
+    assert g.periods(cid, case.at)["complete"]
+    assert "首句更短" in prompt(case)  # 未处理的未来消息不影响当前时点
+    mid = say(db, cid, "咱俩开始合租了", case.at - 4 * 86400 - 1)
+    assert not g.periods(cid, case.at)["complete"]
+    with monkeypatch.context() as pending:
+        pending.setattr(behavior, "_peers", lambda *a: pytest.fail("阶段未确定，不应搜索其他人的聊天"))
+        preview = g.behavior(cid, "request", case.at)
+        assert preview["status"] == "graph_pending" and preview["current"]["sample_count"] == 8
+        assert not any(preview[k] for k in ("change", "difference", "choice_change", "choice_difference"))
+        assert "本人对当前对象" not in prompt(case)
+        manifest = case.context["_rag_sent_manifest"]
+        assert {"kind": "graph_style", "reason": "graph_pending"} in manifest["excluded"]
+        assert not manifest["graph_style"]
+    assert g.build_batch(cid, 1)["has_more"] and not g.periods(cid, case.at)["complete"]
+    g.build_batch(cid)
+    assert g.periods(cid, case.at)["complete"]
+    assert g.behavior(cid, "request", case.at)["current"]["sample_count"] == 2
+    assert "本人对当前对象" not in prompt(case)
+    db.execute("UPDATE messages SET content='你们开始合租了吗？' WHERE id=?", (mid,))
+    assert not g.periods(cid, case.at)["complete"] and "本人对当前对象" not in prompt(case)
+    g.build_batch(cid)
+    assert "首句更短" in prompt(case)
+
+
 def test_confirm_wrong_twin_then_rebind_and_undo_updates_every_read(db, case):
     graph = case.graph
     twin = chat(db, "twin", "周宁")

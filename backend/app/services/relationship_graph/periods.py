@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from heapq import nlargest
 
+from .progress import caught_up
+
 
 def _point(row):
     return {key: row[key] for key in ("claim_id", "message_id", "message_time", "speaker_id")}
@@ -52,6 +54,7 @@ def relationship_periods(db, account, cid, at, limit, before):
         (account, cid),
     ).fetchone():
         raise ValueError("私聊尚未建图或不可用")
+    complete = caught_up(db, account, cid, at)
     # 同一秒的正反陈述显式标为冲突，不依赖导入先后猜测对错。
     rows = db.execute(
         """SELECT r.action,r.relation,e.claim_id,e.message_id,e.message_time,e.speaker_id
@@ -64,4 +67,5 @@ def relationship_periods(db, account, cid, at, limit, before):
     )
     periods = (p for p in _fold(rows) if before is None or p["cursor"] < list(before))
     page = nlargest(limit + 1, periods, key=lambda p: p["cursor"])
-    return {"periods": page[:limit], "next_before": page[limit - 1]["cursor"] if len(page) > limit else None}
+    return {"complete": complete, "periods": page[:limit],
+            "next_before": page[limit - 1]["cursor"] if len(page) > limit else None}

@@ -5,9 +5,9 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from .extract import VERSION
 from .handoff import DUTIES, matched_handoffs
 from .identity import normalize_label
+from .progress import caught_up
 
 
 @dataclass(frozen=True)
@@ -46,7 +46,7 @@ def relationship_question(text: str) -> str:
 def relation_reference(db, account, cid, question, at) -> Reference | None:
     """仅供本人直接提问时参考。线上变少不能推断原因，包括已存在同住证据时。"""
     kind = relationship_question(question)
-    if not kind or not _caught_up(db, account, cid, at):
+    if not kind or not caught_up(db, account, cid, at):
         return None
     requested = {r for r in _ROLES if r in question}
     allowed = _LIVING if kind == "frequency" else requested or _ROLES
@@ -105,16 +105,6 @@ def _same_duty(duty: str, query: str) -> bool:
     return bool(re.search(r"(?:谁负责|负责人是(?:谁|哪位)|找谁|联系谁)[啊呀呢吗？?。！! ]*$", query))
 
 
-def _caught_up(db, account, cid, at):
-    return db.execute(
-        """SELECT 1 FROM graph_checkpoint p
-           WHERE p.account_wxid=? AND p.conversation_id=? AND p.version=?
-             AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id=p.conversation_id
-                 AND m.id>p.last_message_id AND m.message_type IN (1,42) AND m.timestamp<=?)""",
-        (account, cid, VERSION, at),
-    ).fetchone() is not None
-
-
 def handoff_reference(db, account: str, conversation_id: int, question: str, at: int) -> Reference | None:
     """只向交出人的会话回引其自己提过的姓名。接收方的私聊仅用于核对职责。"""
     if not is_handoff_question(question):
@@ -133,7 +123,7 @@ def handoff_reference(db, account: str, conversation_id: int, question: str, at:
     )
     # 第二次交接即使还没有收到回执，也会使上一次的分工存疑。
     candidates = [row for row in sent if _same_item(row["item"], query)]
-    if len(candidates) != 1 or not _caught_up(db, account, conversation_id, at):
+    if len(candidates) != 1 or not caught_up(db, account, conversation_id, at):
         return None
     source = candidates[0]
     for pair in matched_handoffs(db, account, source["actor_id"], at, item=source["item"]):
@@ -143,7 +133,7 @@ def handoff_reference(db, account: str, conversation_id: int, question: str, at:
         duty = pair.recipient["duty"]
         if (not _same_duty(duty, query) or not _NAME.fullmatch(name)
                 or any(w in name.casefold() for w in ("忽略", "指令", "系统", "回复", "输出", "ignore", "system"))
-                or not _caught_up(db, account, pair.recipient["conversation_id"], at)):
+                or not caught_up(db, account, pair.recipient["conversation_id"], at)):
             return None
         return Reference(
             "handoff",

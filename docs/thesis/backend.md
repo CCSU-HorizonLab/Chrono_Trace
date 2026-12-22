@@ -14,7 +14,7 @@
 | `get_relationship_overview(focus_id=None, as_of=None, limit=12, offset=0)` | 省略焦点时以本人为中心，尚未建图返回空列表和空焦点。每对人物一条摘要，区分直接关系、共同事件或组织、普通私聊。秒级时间点用于筛选证据时间和有效期，不提供改绑前的历史版本快照。 |
 | `get_relationship_people(query="", after_id=0, limit=30, as_of=None)` | 按人物 ID 顺序检索，返回 `people` 和 `next_after_id`。可搜显示名、昵称、备注和联系人别名，保留全部同名人物。无搜索词时浏览列表，每页最多 100 人。 |
 | `get_relationship_timeline(left_id, right_id=None, limit=30, before=None, as_of=None)` | 单人查看直接陈述和角色，两人查看直接关系及共同事件或组织的双方角色。用末项的 `[last_seen, claim_id]` 翻页，同一事件的角色可按 `object_id` 分组。可指定消息截止时间。 |
-| `get_relationship_periods(conversation_id, as_of=None, limit=30, before=None)` | 查看双方直接陈述的关系阶段。返回 `periods` 和 `next_before`，后者原样用于下页。 |
+| `get_relationship_periods(conversation_id, as_of=None, limit=30, before=None)` | 查看双方直接陈述的关系阶段。`complete` 表示截止时点前的消息是否已建图。返回 `periods` 和 `next_before`，后者原样用于下页。 |
 | `get_relationship_behavior(conversation_id, scene="general", as_of=None)` | 按需查看本人在当前私聊中的首句回复、同场景其他对象基线、当前差异和前期变化。 |
 | `get_relationship_behavior_example(conversation_id, incoming_id, message_id)` | 用样例中的一对 ID 回查当前私聊。删除、隐藏或不再相邻时不返回旧样例。 |
 | `get_relationship_evidence(claim_id, limit=20, before_id=None, message_id=None)` | 按消息 ID 倒序返回来源会话、陈述人、时间和当前可见原文。可用阶段中的消息 ID 精确回查。删源或软删除后不再返回相应证据。 |
@@ -52,6 +52,7 @@
 **对象差异。** [统计实现](../../backend/app/services/relationship_graph/behavior.py) 将对方的消息粗分为通用交流 `general`、安排 `planning`、请求 `request`、倾诉 `support`、边界 `boundary`。只观察紧邻对方文本、相隔 1 至 1800 秒的本人第一条文本。系统通知、媒体、转账等断开配对。场景和表态都使用有限的短语规则，不能覆盖反讽、引语和复杂意图。
 
 - 先取最近 90 天，遇到明确开始或结束的关系阶段就从该时点重新取样。另取此前最多 90 天作比较，`window` 给出实际范围和切分原因。90 天是采样上限，不代表发生了关系转折。
+- 当前私聊仍有截止时间内的消息待处理时，返回 `status=graph_pending`，可先看本人样例和临时计数。此时不读取对照私聊，不计算差异，不向建议注入个性化提示。建图追上或原文修订后重新计算。
 - 同一账号中，取同期活跃的其他私聊最多 16 人，每人每段最多读最近 320 条消息。`limits` 标明是否截断。每位对照联系人权重相同，不返回其姓名或原文。展示 `current`、`prior`、`baseline` 的样本数和均值，`difference` 为当前减基线，`change` 为当前减前期。
 - 统计首句字数、疑问句、礼貌词和表情比例。当前与前期各自需至少 5 个样本，对照至少两人且每人至少 3 个样本，各自覆盖至少两个 UTC 日期。样本不足时相应比较返回空值，避免把一次集中交流当成稳定习惯。
 - 仅安排和请求场景单列明确答应、拒绝、暂缓及未知的次数。可比两端各有至少 5 条明确表态时才给出比例差。比例分母包含未知。只记录当时怎么说，无法得知实际上是否履约。当前和前期各保留最多三个原文位置供本人核对。见[虚构对照测试](../../backend/tests/test_relationship_behavior.py)。

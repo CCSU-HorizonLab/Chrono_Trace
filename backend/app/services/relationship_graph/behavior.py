@@ -126,9 +126,9 @@ def _peers(db, account, cid, start, stop):
 
 def _intervals(db, account, cid, at):
     # 时间窗仅限制取样量。最近明确开始或结束会截断当前样本，普通“是朋友”不构成变点。
-    periods = relationship_periods(db, account, cid, at, 100, None)["periods"]
+    history = relationship_periods(db, account, cid, at, 100, None)
     milestones = set()
-    for p in periods:
+    for p in history["periods"]:
         if p["status"] == "conflict":
             continue
         if p["explicit_start"]:
@@ -138,20 +138,22 @@ def _intervals(db, account, cid, at):
     stop = at + 1
     start = max(0, stop - WINDOW, max(milestones, default=0))
     previous = max(0, start - WINDOW, max((t for t in milestones if t < start), default=0))
-    return previous, start, stop, "statement" if start in milestones else "sampling_window"
+    boundary = "statement" if start in milestones else "sampling_window"
+    return previous, start, stop, boundary, history["complete"]
 
 
 def compare_behavior(db, account, cid, scene, at):
     if scene not in SCENES or type(at) is not int or not 0 <= at < 2 ** 63 - 1:
         raise ValueError("场景或截止时间无效")
-    previous, start, stop, boundary = _intervals(db, account, cid, at)
+    previous, start, stop, boundary, complete = _intervals(db, account, cid, at)
     current_rows, partial = _samples(db, cid, start, stop, scene)
     previous_rows, prior_partial = _samples(db, cid, previous, start, scene)
     current, prior = _summary(current_rows), _summary(previous_rows)
-    usable = _sufficient(current, MIN_TARGET)
+    # 补导中仍可查看本人样例。阶段边界未确定时不读取其他私聊，不给出跨对象或跨阶段差异。
+    usable = complete and _sufficient(current, MIN_TARGET)
     peers = []
     other_partial = False
-    for other in _peers(db, account, cid, start, stop):
+    for other in _peers(db, account, cid, start, stop) if complete else ():
         rows, clipped = _samples(db, other, start, stop, scene)
         other_partial |= clipped
         summary = _summary(rows)
@@ -173,6 +175,9 @@ def compare_behavior(db, account, cid, scene, at):
     comparable = usable and _sufficient(prior, MIN_TARGET)
     past_rates = ({k: v / prior["sample_count"] for k, v in prior["choices"].items()}
                   if comparable and prior["sample_count"] - prior["choices"]["unknown"] >= MIN_TARGET else {})
+    status = "ready" if baseline["style"] else "insufficient_baseline"
+    if not usable:
+        status = "insufficient_target" if complete else "graph_pending"
     return {
         "scene": scene, "conversation_id": cid, "as_of": at,
         "window": {"from": start, "to_exclusive": stop, "boundary": boundary, "prior_from": previous},
@@ -183,7 +188,7 @@ def compare_behavior(db, account, cid, scene, at):
         "change": _delta(current["style"], prior["style"]) if comparable else None,
         "choice_difference": _choice_delta(current, baseline["choice_rates"]) if usable else None,
         "choice_change": _choice_delta(current, past_rates) if usable else None,
-        "status": "insufficient_target" if not usable else ("ready" if baseline["style"] else "insufficient_baseline"),
+        "status": status,
     }
 
 

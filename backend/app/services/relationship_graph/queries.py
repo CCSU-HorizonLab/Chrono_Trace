@@ -5,6 +5,8 @@ from __future__ import annotations
 import sqlite3
 import time
 
+from .identity import AliasDirectory
+
 
 class GraphQueries:
     db: sqlite3.Connection
@@ -107,7 +109,8 @@ class GraphQueries:
 
     def evidence(self, claim_id: int, limit: int = 20, before_id: int | None = None) -> list[dict]:
         return [dict(row) for row in self.db.execute(
-            """SELECT e.message_id,e.conversation_id,e.message_time,e.speaker_id,m.content
+            """SELECT e.message_id,e.conversation_id,e.message_time,e.speaker_id,
+                      CASE WHEN m.message_type=42 THEN '[名片]' ELSE m.content END AS content
                FROM graph_visible_evidence e JOIN messages m ON m.id=e.message_id
                WHERE e.account_wxid=? AND e.claim_id=? AND (? IS NULL OR e.message_id<?)
                ORDER BY e.message_id DESC LIMIT ?""",
@@ -124,15 +127,7 @@ class GraphQueries:
         ).fetchall()
         if not rows:
             return []
-        by_name = {}
-        for peer in self.db.execute(
-            """SELECT n.id,n.display_name,c.nickname,c.remark,p.nickname,p.remark,p.alias
-               FROM graph_visible_node n JOIN conversations c ON c.id=n.conversation_id
-               LEFT JOIN contacts p ON p.account_wxid=c.account_wxid AND p.username=c.username
-                                    AND p.is_deleted=0
-               WHERE n.account_wxid=? ORDER BY n.id""", (self.account,),
-        ):
-            for label in set(peer[1:]):
-                if label:
-                    by_name.setdefault(label, []).append(peer["id"])
-        return [{**dict(row), "candidate_ids": by_name.get(row["object_name"], [])} for row in rows]
+        directory = AliasDirectory(self.db, self.account)
+        return [{**dict(row), "candidate_ids": [
+            node_id for node_id in directory.candidates(row["object_name"]) if node_id != row["subject_id"]
+        ]} for row in rows]

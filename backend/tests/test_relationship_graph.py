@@ -237,3 +237,57 @@ def test_edited_mention_cannot_inherit_a_previous_confirmation(db):
     graph.build_batch(cid)
     assert not graph.timeline(lin, wang)
     assert graph.pending()[0]["object_name"] == "小张"
+
+
+def test_contact_card_exact_id_survives_later_private_import(db):
+    graph = RelationshipGraph("a")
+    c1 = chat(db, "wxid_friend", "李双")
+    m = say(db, c1, '<msg username="wxid_target" nickname="阿青" bigheadimgurl="secret-url"/>', mine=True)
+    db.execute("UPDATE messages SET message_type=42 WHERE id=?", (m,))
+    result = graph.build_next()
+    card, = graph.timeline(result["peer_id"])
+    assert card["object_name"] == "阿青" and card["predicate"] == "收到名片"
+    assert card["speaker_id"] == result["owner_id"]
+    assert graph.evidence(card["claim_id"])[0]["content"] == "[名片]"
+    c2 = chat(db, "wxid_target", "陈青")
+    actual = graph.build_batch(c2)
+    assert actual["peer_id"] == card["object_id"]
+    updated, = graph.timeline(result["peer_id"], actual["peer_id"])
+    assert updated["object_name"] == "陈青"
+    assert not graph.pending()
+    db.execute("UPDATE conversations SET is_deleted=1 WHERE id=?", (c2,))
+    assert not graph.evidence(card["claim_id"])
+
+
+@pytest.mark.parametrize("bad", [
+    "[名片]", "<msg />", '<msg username="wxid_friend"/>', '<msg username="filehelper"/>',
+    '<msg username="gh_abcd"/>', '<msg username="name@chatroom"/>',
+    '<!DOCTYPE msg [<!ENTITY n "not-trusted">]><msg username="&n;"/>',
+    '<msg username="wxid_someone">' + ("z" * 17000) + "</msg>",
+])
+def test_card_placeholders_and_unusable_identities_are_ignored(db, bad):
+    graph = RelationshipGraph("a")
+    cid = chat(db, "wxid_friend", "小李")
+    m = say(db, cid, bad)
+    db.execute("UPDATE messages SET message_type=42 WHERE id=?", (m,))
+    assert graph.build_batch(cid)["matched"] == 0
+    assert not graph.build_batch(cid)["processed"]
+
+
+def test_alias_index_checks_unbuilt_contacts_and_account_scope(db):
+    from app.services.relationship_graph.identity import AliasDirectory
+
+    g = RelationshipGraph("a")
+    c = chat(db, "wxid_y", "小林")
+    say(db, c, "我跟Alice是朋友")
+    g.build_batch(c)
+    first = chat(db, "wxid_a", "Ａｌｉｃｅ")
+    other = chat(db, "wxid_b", "ALICE", "b")
+    RelationshipGraph("b").build_batch(other)
+    assert AliasDirectory(db, "a").unique("Alice") == "wxid_a"
+    p = g.build_batch(first)["peer_id"]
+    db.execute("""INSERT INTO contacts(account_wxid,username,nickname,created_at,updated_at)
+                  VALUES ('a','wxid_dup','alice',1,1)""")
+    assert AliasDirectory(db, "a").unique("Alice") is None
+    assert g.pending()[0]["candidate_ids"] == [p]
+    assert g.timeline(p) == []

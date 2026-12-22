@@ -9,6 +9,7 @@ from contextlib import closing
 from ...db.connection import get_db, write_transaction
 from ..wechat.contact_filters import is_excluded_contact_username
 from . import extract
+from .identity import contact_card
 from .queries import GraphQueries
 
 
@@ -24,13 +25,16 @@ class RelationshipGraph(GraphQueries):
             raise ValueError("无效的图谱实体")
         # 避免无新消息的轮询也因 INSERT 冲突推进 sqlite_sequence、触发磁盘写入。
         existing = self.db.execute(
-            "SELECT id,display_name FROM graph_node WHERE account_wxid=? AND kind=? AND source_key=?",
+            "SELECT id,display_name,conversation_id FROM graph_node WHERE account_wxid=? AND kind=? AND source_key=?",
             (self.account, kind, key),
         ).fetchone()
         if existing:
-            if conversation_id is not None and existing["display_name"] != name.strip():
-                self.db.execute("UPDATE graph_node SET display_name=? WHERE id=? AND account_wxid=?",
-                                (name.strip(), existing["id"], self.account))
+            if conversation_id is not None and (existing["display_name"] != name.strip()
+                                                or existing["conversation_id"] != conversation_id):
+                self.db.execute(
+                    "UPDATE graph_node SET display_name=?,conversation_id=? WHERE id=? AND account_wxid=?",
+                    (name.strip(), conversation_id, existing["id"], self.account),
+                )
             return existing["id"]
         return self.db.execute(
             """INSERT INTO graph_node(account_wxid,kind,source_key,display_name,conversation_id)
@@ -49,6 +53,28 @@ class RelationshipGraph(GraphQueries):
         owner = self._node("person", "self", "我")
         peer = self._node("person", "wx:" + row["username"], row["display_name"] or row["username"], conversation_id)
         return owner, peer
+
+    def _record_card(self, row, owner, peer) -> bool:
+        card = contact_card(row["content"])
+        if not card or card.username == self.account:
+            return False
+        conversation = self.db.execute(
+            """SELECT id,is_deleted,conversation_type FROM conversations
+               WHERE account_wxid=? AND username=? AND platform='wechat'""",
+            (self.account, card.username),
+        ).fetchone()
+        if conversation:
+            if conversation["is_deleted"] or conversation["conversation_type"] != "private":
+                return False
+            _, target = self._participants(conversation["id"])
+        else:
+            target = self._node("person", "wx:" + card.username, card.nickname)
+        if peer == target:
+            return False
+        # 只描述名片流转。它不能证明两人已添加好友或线下见面。
+        self._write(row["id"], peer, "收到名片" if row["is_sender"] else "转发名片",
+                    target, owner if row["is_sender"] else peer, None, None, False)
+        return True
 
     def _write(self, message_id, subject, predicate, target, speaker, start, end, pending):
         # 原始稳定键不随用户纠错变化。相同来源重跑既不会复活否认项，也不会撤销改绑。
@@ -109,7 +135,7 @@ class RelationshipGraph(GraphQueries):
                WHERE c.account_wxid=? AND c.is_deleted=0 AND c.platform='wechat'
                    AND c.conversation_type='private' AND c.username<>c.account_wxid
                    AND EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id=c.id
-                               AND m.id>coalesce(p.last_message_id,0) AND m.message_type=1)
+                               AND m.id>coalesce(p.last_message_id,0) AND m.message_type IN (1,42))
                ORDER BY c.updated_at DESC,c.id""",
             (extract.VERSION, self.account),
         )
@@ -131,13 +157,18 @@ class RelationshipGraph(GraphQueries):
             ).fetchone()
             cursor = checkpoint[0] if checkpoint else 0
             rows = self.db.execute(
-                """SELECT id,is_sender,substr(content,1,81) AS content FROM messages
-                   WHERE conversation_id=? AND id>? AND message_type=1 ORDER BY id LIMIT ?""",
+                """SELECT id,is_sender,message_type,
+                          substr(content,1,CASE message_type WHEN 42 THEN 16385 ELSE 81 END) AS content
+                   FROM messages WHERE conversation_id=? AND id>? AND message_type IN (1,42)
+                   ORDER BY id LIMIT ?""",
                 (conversation_id, cursor, limit + 1),
             ).fetchall()
             matched = 0
             for row in rows[:limit]:
                 cursor = row["id"]
+                if row["message_type"] == 42:
+                    matched += self._record_card(row, owner, peer)
+                    continue
                 fact = extract.extract(row["content"])
                 if fact is None:
                     continue

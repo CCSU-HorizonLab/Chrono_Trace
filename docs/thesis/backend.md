@@ -10,7 +10,7 @@
 
 | Bridge 方法 | 实际行为 |
 | --- | --- |
-| `build_relationship_graph(conversation_id=None, limit=200)` | 每次最多一批，上限 500 条文本。无会话参数时自动选择有新消息的近期私聊，直到返回 `idle=true`。传会话 ID 时只处理指定会话。`has_more` 仅针对本次会话。返回本人和对方节点 ID、处理量、命中量及消息游标。 |
+| `build_relationship_graph(conversation_id=None, limit=200)` | 每次最多一批，上限 500 条文本或名片。无会话参数时自动选择有新消息的近期私聊，直到返回 `idle=true`。传会话 ID 时只处理指定会话。`has_more` 仅针对本次会话。返回本人和对方节点 ID、处理量、命中量及消息游标。 |
 | `get_relationship_overview(focus_id, as_of=None, limit=12, offset=0)` | 每对人物一条摘要，区分直接关系、共同事件或组织、普通私聊。单位为秒的时间点用于筛选证据时间和有效期，不提供改绑前的历史版本快照。 |
 | `get_relationship_timeline(left_id, right_id=None, limit=30, before=None)` | 单人查看直接陈述和角色，两人查看直接关系及共同事件或组织的双方角色。用末项的 `[last_seen, claim_id]` 翻页，同一事件的角色可按 `object_id` 分组。 |
 | `get_relationship_evidence(claim_id, limit=20, before_id=None)` | 按消息 ID 倒序返回来源会话、陈述人、时间和当前可见原文。删源或软删除后不再返回相应证据。 |
@@ -18,6 +18,8 @@
 | `correct_relationship(claim_id, expected_revision, object_id=None, reject=False)` | 不传新目标时确认当前指向，传同类型节点 ID 时改绑，传 `reject=true` 时否认。只修改该条主张，过期版本要求刷新。 |
 
 **抽取边界。** [本地规则](../../backend/app/services/relationship_graph/extract.py) 只识别少量完整短句。例如“咱俩是同事”“我和周宁是同学”“我负责展板改稿”“我加入了晨光工作室”。第三方人名保留待确认节点，无法自动确定的语义不猜。重复的直接关系可追加出处。不同消息提到同名事件不会自动合并。可信抽取器可用服务层 `record` 提交已有消息上的结构化事实，提供相同事件键后才能跨会话共享事件。展板案例目前用这条入口验证，尚未实现任意自然语言的跨会话自动抽取。
+
+**身份依据。** 私聊名片仅在原始结构保留有效账号时建立“转发名片”或“收到名片”关系。日后导入同一账号的私聊，原节点可沿用。回查只返回名片占位符和消息位置，不输出名片 XML。文本提及使用同账号的显示名、昵称、备注和别名召回候选。即使匹配名唯一也不会据此直接确认关系。
 
 **增量与纠错。** 每批在同一短事务内写结果和检查点。新导入的历史消息按入库 ID 补扫，原文修改时撤回相关证据并重置受影响会话的游标。关系摘要从可见证据即时计算。第一版修订记录用于防止重跑覆盖人工更正，未开放撤销、图谱到回复的自动注入、推理依赖和群聊增强。
 

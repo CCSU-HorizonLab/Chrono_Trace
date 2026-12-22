@@ -3,10 +3,11 @@
 import json
 import socket
 import sqlite3
+from pathlib import Path
 
 import pytest
 
-from backend.scripts import replay_thesis_graph
+from backend.scripts import benchmark_thesis_graph, replay_thesis_graph
 
 
 def test_replay_is_offline_repeatable_and_has_independent_negative_cases(monkeypatch):
@@ -34,3 +35,26 @@ def test_replay_is_offline_repeatable_and_has_independent_negative_cases(monkeyp
     assert result["cross_chat"]["graph_complete"] == 3
     serialized = json.dumps(result, ensure_ascii=False)
     assert all(word not in serialized for word in ("小林", "周宁", "私人评价", "这份报告", "谢谢你"))
+
+
+def test_benchmark_uses_only_its_temporary_database_and_exercises_resume(monkeypatch, tmp_path):
+    connect = sqlite3.connect
+    paths = []
+    monkeypatch.setattr(benchmark_thesis_graph.tempfile, "tempdir", str(tmp_path))
+
+    def temporary_only(path, **kwargs):
+        candidate = Path(path).resolve()
+        assert candidate.is_relative_to(tmp_path.resolve()) and candidate.name == "bench.db"
+        paths.append(candidate)
+        return connect(path, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", temporary_only)
+    monkeypatch.setattr(socket.socket, "connect", lambda *a: pytest.fail("压测不应访问网络"))
+    report = benchmark_thesis_graph.run(chats=6, per_chat=201, repeat=2)
+    assert report["messages"] == 1206 and report["integrity"] == "ok"
+    assert report["batches"]["samples"] == 12
+    assert set(report["queries"]) == {"idle", "overview", "search_miss", "pair_timeline", "behavior"}
+    assert all(item["samples"] == 2 for item in report["queries"].values())
+    assert len(paths) == 1 and not paths[0].exists()
+    with pytest.raises(ValueError):
+        benchmark_thesis_graph.run(chats=2)

@@ -105,6 +105,13 @@ def test_explicit_advice_keyword_routes_to_suggestion():
     assert routing.output == OUTPUT_SUGGESTION_CARD
 
 
+def test_asking_why_is_not_a_request_for_reply_suggestions():
+    for text in ("最近联系少了，怎么回事？", "她是不是不想理我了，怎么回事？", "明天怎么回家？"):
+        assert _manual(text).output == OUTPUT_DIRECT_ANSWER
+    for text in ("这到底怎么回事，我该怎么回她？", "她说晚上回家，如何回复？"):
+        assert _manual(text).output == OUTPUT_SUGGESTION_CARD
+
+
 def test_plain_greeting_routes_to_safe_general_qa():
     """不确定时优先保持安全输出,不擅自生成代发话术。"""
     routing = _manual("你好呀")

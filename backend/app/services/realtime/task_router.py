@@ -306,6 +306,11 @@ def _compact(text: str) -> str:
     return re.sub(r"\s+", "", str(text or "")).strip()
 
 
+def _advice_text(text: str) -> str:
+    # “怎么回事”询问原因，“怎么回家”询问行程。只排除这一处，保留同句真正的回复请求。
+    return re.sub(r"(?:怎么|如何)回(?=事|家|去|来|学校|公司|宿舍)", " ", _compact(text))
+
+
 def _latest_user_input(context: dict[str, Any]) -> str:
     user_context = context.get("user_context")
     if isinstance(user_context, list):
@@ -352,7 +357,7 @@ def _has_advice_context(context: dict[str, Any]) -> bool:
     historical_inputs = _previous_conversation_inputs(context)
     if not historical_inputs:
         return False
-    normalized = _compact("".join(historical_inputs))
+    normalized = _advice_text("".join(historical_inputs))
     if any(keyword in normalized for keyword in ADVICE_KEYWORDS):
         return True
     return any(keyword in normalized for keyword in ADVICE_CONTEXT_HINTS)
@@ -479,6 +484,7 @@ def route_generation_task(context: dict[str, Any] | None, trigger_type: str = ""
         )
 
     normalized = _compact(latest)
+    advice_text = _advice_text(latest)
 
     # 1) 建议追问:显式追问("没有建议么/再来几条")永远继承建议任务——
     #    即使上一轮是记忆问答,用户此刻要的就是话术;松散话题追问仍需
@@ -523,7 +529,7 @@ def route_generation_task(context: dict[str, Any] | None, trigger_type: str = ""
         _memory_followup(context)
         and len(normalized) <= 16
         and not _looks_like_invitation(normalized)
-        and not any(keyword in normalized for keyword in ADVICE_KEYWORDS)
+        and not any(keyword in advice_text for keyword in ADVICE_KEYWORDS)
     ):
         return TaskRouting(
             task=TASK_MEMORY_QA,
@@ -537,7 +543,7 @@ def route_generation_task(context: dict[str, Any] | None, trigger_type: str = ""
 
     # 3) 显式回复求助("怎么回她…"):优先级高于邀约——用户在问怎么回话,
     #    即使话题与邀约相关,也是回复建议任务。
-    if any(keyword in normalized for keyword in ADVICE_KEYWORDS):
+    if any(keyword in advice_text for keyword in ADVICE_KEYWORDS):
         return TaskRouting(
             task=TASK_REPLY_SUGGESTION,
             output=OUTPUT_SUGGESTION_CARD,
@@ -575,7 +581,7 @@ def route_generation_task(context: dict[str, Any] | None, trigger_type: str = ""
     # 5) 关系讨论:允许画像与关系证据;要不要话术取决于是否求"怎么办"。
     if _looks_like_relationship_discussion(normalized):
         wants_speeches = any(
-            keyword in normalized
+            keyword in advice_text
             for keyword in (
                 "怎么回", "怎么说", "怎么办", "怎么开口", "怎么推进", "如何推进",
                 "怎么破", "该怎么做", "怎么开", "开玩笑", "怎么聊", "怎么相处", "怎么把握",

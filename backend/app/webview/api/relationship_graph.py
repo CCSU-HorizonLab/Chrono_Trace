@@ -64,11 +64,16 @@ class RelationshipGraphApiMixin:
         return self._graph_call(RelationshipGraph.overview, focus_id, as_of, limit, offset)
 
     def get_relationship_timeline(self, left_id: int, right_id: int | None = None,
-                                  limit: int = 30, before: list | None = None):
-        return self._graph_call(RelationshipGraph.timeline, left_id, right_id, limit, before)
+                                  limit: int = 30, before: list | None = None, as_of: int | None = None):
+        return self._graph_call(RelationshipGraph.timeline, left_id, right_id, limit, before, as_of)
 
-    def get_relationship_evidence(self, claim_id: int, limit: int = 20, before_id: int | None = None):
-        return self._graph_call(RelationshipGraph.evidence, claim_id, limit, before_id)
+    def get_relationship_periods(self, conversation_id: int, as_of: int | None = None,
+                                 limit: int = 30, before: list | None = None):
+        return self._graph_call(RelationshipGraph.periods, conversation_id, as_of, limit, before)
+
+    def get_relationship_evidence(self, claim_id: int, limit: int = 20, before_id: int | None = None,
+                                  message_id: int | None = None):
+        return self._graph_call(RelationshipGraph.evidence, claim_id, limit, before_id, message_id)
 
     def get_pending_relationships(self, after_id: int = 0, limit: int = 30):
         return self._graph_call(RelationshipGraph.pending, after_id, limit)

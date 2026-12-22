@@ -8,6 +8,7 @@ import time
 
 from .handoff import matched_handoffs
 from .identity import AliasDirectory
+from .periods import relationship_periods
 
 
 class GraphQueries:
@@ -59,13 +60,24 @@ class GraphQueries:
         # 私聊本身只是导航项，不构成朋友关系，不计入额外关系数。
         projection, extra = self._event_projection(focus_id, when, overview=True)
         rows = self.db.execute(
-            f"""WITH {projection}, links AS (
-                 SELECT CASE WHEN subject_id=:focus THEN object_id ELSE subject_id END AS peer,
-                        predicate AS label, message_time AS ts, 2 AS priority
-                 FROM graph_visible_evidence
-                 WHERE account_wxid=:account AND state='active' AND object_kind='person'
-                   AND (subject_id=:focus OR object_id=:focus) AND message_time<=:at
-                   AND (valid_from IS NULL OR valid_from<=:at) AND (valid_to IS NULL OR valid_to>:at)
+            f"""WITH {projection}, endings AS MATERIALIZED (
+                 SELECT e.conversation_id,r.relation,max(e.message_time) AS ended
+                 FROM graph_relation_signal r JOIN graph_visible_evidence e
+                   ON e.account_wxid=r.account_wxid AND e.claim_id=r.claim_id AND e.message_id=r.message_id
+                 WHERE r.account_wxid=:account AND r.action='end' AND e.state='active' AND e.revision=1
+                   AND (e.subject_id=:focus OR e.object_id=:focus) AND e.message_time<=:at
+                 GROUP BY e.conversation_id,r.relation
+               ), links AS (
+                 SELECT CASE WHEN e.subject_id=:focus THEN e.object_id ELSE e.subject_id END AS peer,
+                        e.predicate AS label, e.message_time AS ts, 2 AS priority
+                 FROM graph_visible_evidence e
+                 LEFT JOIN graph_relation_signal r ON r.account_wxid=e.account_wxid AND r.claim_id=e.claim_id
+                   AND r.message_id=e.message_id AND e.revision=1
+                 LEFT JOIN endings x ON x.conversation_id=e.conversation_id AND x.relation=r.relation
+                 WHERE e.account_wxid=:account AND e.state='active' AND e.object_kind='person'
+                   AND (e.subject_id=:focus OR e.object_id=:focus) AND e.message_time<=:at
+                   AND (e.valid_from IS NULL OR e.valid_from<=:at) AND (e.valid_to IS NULL OR e.valid_to>:at)
+                   AND (x.ended IS NULL OR e.message_time>x.ended)
                  UNION ALL
                  SELECT b.subject_id, CASE a.object_kind WHEN 'event' THEN '共同参与' ELSE '共同组织' END,
                         max(a.ts,b.message_time), 1
@@ -99,7 +111,7 @@ class GraphQueries:
                 "next_offset": offset + limit if len(rows) > limit else None}
 
     def timeline(self, left_id: int, right_id: int | None = None, limit: int = 30,
-                 before: tuple[int, int] | None = None) -> list[dict]:
+                 before: tuple[int, int] | None = None, as_of: int | None = None) -> list[dict]:
         """按最后一条可见证据排序，保留实际有效期。双人查询同时返回共同事件双方的角色。"""
         self._visible_node(left_id, "person")
         if right_id is not None:
@@ -110,35 +122,43 @@ class GraphQueries:
                                    or any(type(i) is not int for i in before)):
             raise ValueError("时间线游标无效")
         ts, key = before or (2**63 - 1, 2**63 - 1)
-        projection, extra = self._event_projection(left_id, int(time.time()))
+        when = int(time.time()) if as_of is None else as_of
+        projection, extra = self._event_projection(left_id, when)
         return [dict(row) for row in self.db.execute(
             f"""WITH {projection}
                SELECT claim_id,subject_id,subject_name,predicate,shared_id AS object_id,object_name,object_kind,
                       speaker_id,valid_from,valid_to,revision,COUNT(*) AS evidence_count,
                       min(message_time) AS first_seen,max(message_time) AS last_seen
                FROM projected g
-               WHERE account_wxid=:account AND state='active'
+               WHERE account_wxid=:account AND state='active' AND message_time<=:at
                AND ((:right IS NULL AND (subject_id=:left OR object_id=:left))
                  OR (subject_id=:left AND object_id=:right) OR (subject_id=:right AND object_id=:left)
                  OR (object_kind<>'person' AND subject_id IN (:left,:right) AND :right IS NOT NULL
                      AND EXISTS (SELECT 1 FROM projected other
-                         WHERE other.account_wxid=:account AND other.state='active'
+                         WHERE other.account_wxid=:account AND other.state='active' AND other.message_time<=:at
                          AND other.shared_id=g.shared_id AND other.subject_id IN (:left,:right)
                          AND other.subject_id<>g.subject_id)))
                GROUP BY claim_id HAVING (max(message_time),claim_id)<(:ts,:key)
                ORDER BY last_seen DESC,claim_id DESC LIMIT :count""",
             {**extra, "account": self.account, "left": left_id, "right": right_id,
-             "ts": ts, "key": key, "count": self._limit(limit)},
+             "ts": ts, "key": key, "at": when, "count": self._limit(limit)},
         )]
 
-    def evidence(self, claim_id: int, limit: int = 20, before_id: int | None = None) -> list[dict]:
+    def periods(self, conversation_id: int, as_of: int | None = None,
+                limit: int = 30, before: list | None = None) -> dict:
+        return relationship_periods(self.db, self.account, conversation_id,
+                                    int(time.time()) if as_of is None else as_of, self._limit(limit), before)
+
+    def evidence(self, claim_id: int, limit: int = 20, before_id: int | None = None,
+                 message_id: int | None = None) -> list[dict]:
         return [dict(row) for row in self.db.execute(
             """SELECT e.message_id,e.conversation_id,e.message_time,e.speaker_id,
                       CASE WHEN m.message_type=42 THEN '[名片]' ELSE m.content END AS content
                FROM graph_visible_evidence e JOIN messages m ON m.id=e.message_id
                WHERE e.account_wxid=? AND e.claim_id=? AND (? IS NULL OR e.message_id<?)
+                 AND (? IS NULL OR e.message_id=?)
                ORDER BY e.message_id DESC LIMIT ?""",
-            (self.account, claim_id, before_id, before_id, self._limit(limit)),
+            (self.account, claim_id, before_id, before_id, message_id, message_id, self._limit(limit)),
         )]
 
     def pending(self, after_id: int = 0, limit: int = 30) -> list[dict]:

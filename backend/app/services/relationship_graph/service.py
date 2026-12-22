@@ -77,9 +77,12 @@ class RelationshipGraph(GraphQueries):
                     target, owner if row["is_sender"] else peer, None, None, False)
         return True
 
-    def _write(self, message_id, subject, predicate, target, speaker, start, end, pending):
+    def _write(self, message_id, subject, predicate, target, speaker, start, end, pending, *, transition=False):
         # 原始稳定键不随用户纠错变化。相同来源重跑既不会复活否认项，也不会撤销改绑。
-        key = json.dumps([subject, predicate, target, speaker, start, end], ensure_ascii=False)
+        identity = [subject, predicate, target, speaker, start, end]
+        if transition:
+            identity.append(message_id)  # 重新开始和再次结束可独立纠错
+        key = json.dumps(identity, ensure_ascii=False)
         self.db.execute(
             """INSERT INTO graph_claim(account_wxid,identity_key,subject_id,predicate,object_id,
                        speaker_id,valid_from,valid_to,state) VALUES (?,?,?,?,?,?,?,?,?)
@@ -185,8 +188,16 @@ class RelationshipGraph(GraphQueries):
                 # 没有跨消息身份依据时，每次提及独立建节点。重名人物不自动合并。
                 target = (self._node(fact.kind, f"source:{cursor}:{fact.label}", fact.label)
                           if fact.label else other)
-                claim = self._write(cursor, speaker, fact.predicate, target, speaker, None, None,
-                                    pending=fact.kind == "person" and bool(fact.label))
+                predicate = "结束" + fact.predicate if fact.change == "end" else fact.predicate
+                claim = self._write(cursor, speaker, predicate, target, speaker, None, None,
+                                    pending=fact.kind == "person" and bool(fact.label),
+                                    transition=fact.change in ("start", "end"))
+                if fact.change:
+                    self.db.execute(
+                        """INSERT INTO graph_relation_signal(account_wxid,claim_id,message_id,relation,action)
+                           VALUES (?,?,?,?,?) ON CONFLICT DO NOTHING""",
+                        (self.account, claim, cursor, fact.predicate, fact.change),
+                    )
                 if signal:
                     save_signal(self.db, self.account, claim, cursor, speaker, signal)
                 matched += 1
@@ -215,6 +226,11 @@ class RelationshipGraph(GraphQueries):
             if not row or row["revision"] != expected_revision:
                 raise ValueError("关系已变化或不可用，请刷新")
             target = row["object_id"] if object_id is None else self._visible_node(object_id, row["object_kind"])["id"]
+            if target != row["object_id"] and self.db.execute(
+                "SELECT 1 FROM graph_relation_signal WHERE account_wxid=? AND claim_id=? LIMIT 1",
+                (self.account, claim_id),
+            ).fetchone():
+                raise ValueError("双方直接陈述不能改指第三人，可否认这条记录")
             if row["subject_id"] == target:
                 raise ValueError("关系两端不能是同一节点")
             state = "rejected" if reject else "active"

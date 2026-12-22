@@ -1138,6 +1138,20 @@ CREATE TABLE IF NOT EXISTS graph_evidence (
 );
 CREATE INDEX IF NOT EXISTS idx_graph_evidence_message ON graph_evidence(message_id);
 
+-- 私聊双方的阶段线索，随原文删除。按发生时间读取，补导旧消息无需改写既有区间。
+CREATE TABLE IF NOT EXISTS graph_relation_signal (
+    account_wxid TEXT NOT NULL,
+    claim_id INTEGER NOT NULL,
+    message_id INTEGER NOT NULL,
+    relation TEXT NOT NULL,
+    action TEXT NOT NULL CHECK(action IN ('start','seen','end')),
+    PRIMARY KEY(account_wxid,claim_id,message_id),
+    FOREIGN KEY(account_wxid,claim_id,message_id)
+        REFERENCES graph_evidence(account_wxid,claim_id,message_id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_graph_signal_end
+ON graph_relation_signal(account_wxid,claim_id,message_id) WHERE action='end';
+
 -- 每条交接自述保留独立事件。配对仅是读取投影，删源、否认或重名可立即拆开。
 CREATE TABLE IF NOT EXISTS graph_handoff (
     account_wxid TEXT NOT NULL,

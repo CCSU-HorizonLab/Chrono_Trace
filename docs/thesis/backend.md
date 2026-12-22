@@ -12,8 +12,9 @@
 | --- | --- |
 | `build_relationship_graph(conversation_id=None, limit=200)` | 每次最多一批，上限 500 条文本或名片。无会话参数时自动选择有新消息的近期私聊，直到返回 `idle=true`。传会话 ID 时只处理指定会话。`has_more` 仅针对本次会话。返回本人和对方节点 ID、处理量、命中量及消息游标。 |
 | `get_relationship_overview(focus_id, as_of=None, limit=12, offset=0)` | 每对人物一条摘要，区分直接关系、共同事件或组织、普通私聊。单位为秒的时间点用于筛选证据时间和有效期，不提供改绑前的历史版本快照。 |
-| `get_relationship_timeline(left_id, right_id=None, limit=30, before=None)` | 单人查看直接陈述和角色，两人查看直接关系及共同事件或组织的双方角色。用末项的 `[last_seen, claim_id]` 翻页，同一事件的角色可按 `object_id` 分组。 |
-| `get_relationship_evidence(claim_id, limit=20, before_id=None)` | 按消息 ID 倒序返回来源会话、陈述人、时间和当前可见原文。删源或软删除后不再返回相应证据。 |
+| `get_relationship_timeline(left_id, right_id=None, limit=30, before=None, as_of=None)` | 单人查看直接陈述和角色，两人查看直接关系及共同事件或组织的双方角色。用末项的 `[last_seen, claim_id]` 翻页，同一事件的角色可按 `object_id` 分组。可指定消息截止时间。 |
+| `get_relationship_periods(conversation_id, as_of=None, limit=30, before=None)` | 查看双方直接陈述的关系阶段。返回 `periods` 和 `next_before`，后者原样用于下页。 |
+| `get_relationship_evidence(claim_id, limit=20, before_id=None, message_id=None)` | 按消息 ID 倒序返回来源会话、陈述人、时间和当前可见原文。可用阶段中的消息 ID 精确回查。删源或软删除后不再返回相应证据。 |
 | `get_pending_relationships(after_id=0, limit=30)` | 返回待确认的人名及已建图私聊中的同名候选。昵称、备注、显示名等只用于寻找候选。 |
 | `correct_relationship(claim_id, expected_revision, object_id=None, reject=False)` | 不传新目标时确认当前指向，传同类型节点 ID 时改绑，传 `reject=true` 时否认。只修改该条主张，过期版本要求刷新。 |
 | `get_relationship_build_status()` | 返回后台状态、当前账号本次运行处理量、命中量、排队会话数和失败会话数。 |
@@ -22,6 +23,10 @@
 **后台调度。** 主窗口启动后才创建[单个后台线程](../../backend/app/services/relationship_graph/worker.py)。每轮按最近更新排序，每个私聊处理一批后排到队尾。默认每批 200 条，批间让出 40 毫秒。导入完成会唤醒任务。空闲时每 5 秒检查 SQLite 连接数据版本，仅在其他连接提交后核对进度。后台连接遇写锁等待 200 毫秒后退让，后续重试。退出、暂停和切号不丢已提交的检查点。仅调用服务或构造 Bridge 不会自动开线程。测试见[后台调度回归](../../backend/tests/test_relationship_worker.py)。
 
 **抽取边界。** [本地规则](../../backend/app/services/relationship_graph/extract.py) 只识别少量完整短句。例如“咱俩是同事”“我和周宁是同学”“我负责展板改稿”“我加入了晨光工作室”。第三方人名保留待确认节点，无法自动确定的语义不猜。重复的直接关系可追加出处。不同消息提到同名事件不会自动合并。可信抽取器也可用服务层 `record` 提交来源明确的结构化事实和稳定事件键。
+
+**关系分段。** [阶段查询](../../backend/app/services/relationship_graph/periods.py) 按私聊和关系类型分别读取 `graph_relation_signal`。例如“咱俩是室友”只标记首次观察，“我俩开始合租了”标记明确开始，“我俩结束合租了”关闭合租阶段。这里的时间是说出这句话的时间，不能当作精确入住日期。相同类型再次出现会开启下一段，其他类型不受影响。没有起点时只保留结束记录，正反说法同秒则标记冲突并从当前总览排除。聊天频率不参与判定。
+
+每段返回 `first`、`last_confirmation`、`end` 三个可空的证据位置，以及 `explicit_start`、`status` 和证据数。`observed` 代表最后一次明确陈述为肯定，`ended` 代表有结束陈述，`conflict` 代表同秒冲突。直接陈述不允许改指第三人，明确开始与结束可逐条否认。重复的普通陈述共用主张，否认作用于这条主张的全部出处。补导、更正和删除按剩余有效证据重新分段。见[阶段回归测试](../../backend/tests/test_relationship_periods.py)。
 
 **交接核对。** [交接规则](../../backend/app/services/relationship_graph/handoff.py) 将私聊对方的交出、接收和明确分工保存在独立的事件与证据中。`graph_handoff` 关联原始证据。两位发言者须在各自的私聊中互相指名、名称在该账号的联系人与会话内均无歧义、资料一致、接收时间不早于交出且相距不超过七天。七天是待验证的工程初值。窗口内任一端有多个匹配时保留各自陈述。满足条件才在读取时显示成同一事件，不做不可逆合并。重名、撤回、改写或人工否认可解除关联。“接收”本身不能推出“负责改稿”。当前支持明确的资料交接句式，不覆盖任意自然语言。
 

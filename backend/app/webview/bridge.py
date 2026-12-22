@@ -114,6 +114,9 @@ class Bridge(
                 save_settings_to_file(self.settings, self.settings_file)
             except Exception as e:
                 logger.error(f"保存设置失败: {e}")
+            worker = getattr(self, "_graph_worker", None)
+            if worker is not None:
+                worker.activate(self._get_active_wechat_account_wxid())
 
     def _get_wechat_accounts(self) -> list[dict[str, Any]]:
         return get_wechat_accounts(self.settings)
@@ -571,6 +574,9 @@ class Bridge(
                         snapshot, account_wxid=resolved_wxid, db_key=db_key,
                         import_watermark_ts=watermark_out,
                     )
+                    worker = getattr(self, "_graph_worker", None)
+                    if worker is not None and resolved_wxid == self._get_active_wechat_account_wxid():
+                        worker.refresh()
                     self._update_wechat_import_status(
                         task_id, status="completed", phase="done", percent=100.0,
                         phase_label="导入完成",

@@ -81,10 +81,17 @@ def run_main_window(window, bridge, **start_kwargs) -> None:
         """窗口启动后，将窗口引用注入 Bridge（供悬浮窗服务使用）与实时推送通道"""
         bridge.set_webview_window(window)
         attach_realtime_push(window)
+        try:
+            bridge._start_graph_worker()
+        except Exception:
+            logger.exception("后台建图启动失败，保留手动分批接口")
 
     attach_close_guard(window, bridge)
-    start_webview(func=on_started, **start_kwargs)
-    shutdown_qt_webengine_cleanly()
+    try:
+        start_webview(func=on_started, **start_kwargs)
+    finally:
+        bridge._stop_graph_worker()
+        shutdown_qt_webengine_cleanly()
 
 
 def attach_realtime_push(window) -> None:

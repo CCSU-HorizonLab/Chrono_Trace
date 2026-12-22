@@ -10,6 +10,37 @@ logger = logging.getLogger(__name__)
 
 
 class RelationshipGraphApiMixin:
+    def _start_graph_worker(self):
+        from ...services.relationship_graph.worker import GraphWorker
+
+        with self._settings_lock:
+            if getattr(self, "_graph_worker", None) is None:
+                worker = GraphWorker()
+                worker.start(self._get_active_wechat_account_wxid())
+                self._graph_worker = worker
+
+    def _stop_graph_worker(self):
+        worker = getattr(self, "_graph_worker", None)
+        if worker is not None:
+            self._graph_worker = None
+            worker.close()
+
+    def get_relationship_build_status(self):
+        worker = getattr(self, "_graph_worker", None)
+        if worker is None:
+            return {"ok": True, "data": {"state": "stopped"}}
+        return {"ok": True, "data": worker.status(self._get_active_wechat_account_wxid())}
+
+    def set_relationship_build_paused(self, paused: bool):
+        worker = getattr(self, "_graph_worker", None)
+        if worker is None:
+            return {"ok": False, "error": "后台建图尚未启动"}
+        try:
+            worker.pause(self._get_active_wechat_account_wxid(), paused)
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        return self.get_relationship_build_status()
+
     def _graph_call(self, operation, *args, **kwargs):
         try:
             account = self._get_active_wechat_account_wxid()

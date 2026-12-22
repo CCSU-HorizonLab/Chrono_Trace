@@ -4,7 +4,7 @@
 
 ## 第一版已实现
 
-实现位于 [relationship_graph](../../backend/app/services/relationship_graph/service.py)、[查询层](../../backend/app/services/relationship_graph/queries.py) 和 [WebView 接口](../../backend/app/webview/api/relationship_graph.py)。运行时在现有 [schema.sql](../../backend/app/db/schema.sql) 增建节点、主张、证据、进度和修订五张表，复用已有的联系人、会话和消息。服务可单独运行，不需要画像、LLM 或向量模型。没有应用启动时扫描聊天库的常驻任务。
+实现位于 [relationship_graph](../../backend/app/services/relationship_graph/service.py)、[查询层](../../backend/app/services/relationship_graph/queries.py) 和 [WebView 接口](../../backend/app/webview/api/relationship_graph.py)。运行时在现有 [schema.sql](../../backend/app/db/schema.sql) 增建节点、主张、证据、进度、修订和交接记录，复用已有的联系人、会话和消息。服务可单独运行，不需要画像、LLM 或向量模型。
 
 桥接从当前设置读取账号。成功返回 `{ok: true, data: ...}`，失败返回 `{ok: false, error: ...}`。调用方不可指定其他账号。
 
@@ -16,6 +16,10 @@
 | `get_relationship_evidence(claim_id, limit=20, before_id=None)` | 按消息 ID 倒序返回来源会话、陈述人、时间和当前可见原文。删源或软删除后不再返回相应证据。 |
 | `get_pending_relationships(after_id=0, limit=30)` | 返回待确认的人名及已建图私聊中的同名候选。昵称、备注、显示名等只用于寻找候选。 |
 | `correct_relationship(claim_id, expected_revision, object_id=None, reject=False)` | 不传新目标时确认当前指向，传同类型节点 ID 时改绑，传 `reject=true` 时否认。只修改该条主张，过期版本要求刷新。 |
+| `get_relationship_build_status()` | 返回后台状态、当前账号本次运行处理量、命中量、排队会话数和失败会话数。 |
+| `set_relationship_build_paused(paused)` | 暂停或恢复当前账号的后台任务。暂停在当批结束后生效，切号或下次启动以新会话继续。 |
+
+**后台调度。** 主窗口启动后才创建[单个后台线程](../../backend/app/services/relationship_graph/worker.py)。每轮按最近更新排序，每个私聊处理一批后排到队尾。默认每批 200 条，批间让出 40 毫秒。导入完成会唤醒任务。空闲时每 5 秒检查 SQLite 连接数据版本，仅在其他连接提交后核对进度。后台连接遇写锁等待 200 毫秒后退让，后续重试。退出、暂停和切号不丢已提交的检查点。仅调用服务或构造 Bridge 不会自动开线程。测试见[后台调度回归](../../backend/tests/test_relationship_worker.py)。
 
 **抽取边界。** [本地规则](../../backend/app/services/relationship_graph/extract.py) 只识别少量完整短句。例如“咱俩是同事”“我和周宁是同学”“我负责展板改稿”“我加入了晨光工作室”。第三方人名保留待确认节点，无法自动确定的语义不猜。重复的直接关系可追加出处。不同消息提到同名事件不会自动合并。可信抽取器也可用服务层 `record` 提交来源明确的结构化事实和稳定事件键。
 

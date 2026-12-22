@@ -126,9 +126,8 @@ class RelationshipGraph(GraphQueries):
             return self._write(message_id, subject, predicate.strip(), target, speaker,
                                valid_from, valid_to, False)
 
-    def build_next(self, limit: int = 200) -> dict:
-        """账号级调度入口。调用一次最多做一批，由调用方决定何时让出资源或继续。"""
-        self._limit(limit, 500)
+    def pending_conversations(self) -> list[int]:
+        """一次查询取待处理私聊，避免后台每处理一批就重新遍历所有联系人。"""
         candidates = self.db.execute(
             """SELECT c.id,c.username FROM conversations c
                LEFT JOIN graph_checkpoint p ON p.conversation_id=c.id
@@ -141,9 +140,15 @@ class RelationshipGraph(GraphQueries):
             (extract.VERSION, self.account),
         )
         with closing(candidates):
-            cid = next((r["id"] for r in candidates if not is_excluded_contact_username(r["username"])), None)
-        if cid is None:
+            return [r["id"] for r in candidates if not is_excluded_contact_username(r["username"])]
+
+    def build_next(self, limit: int = 200) -> dict:
+        """账号级调度入口。调用一次最多做一批，由调用方决定何时让出资源或继续。"""
+        self._limit(limit, 500)
+        conversations = self.pending_conversations()
+        if not conversations:
             return {"idle": True, "processed": 0}
+        cid = conversations[0]
         return {"idle": False, "conversation_id": cid, **self.build_batch(cid, limit)}
 
     def build_batch(self, conversation_id: int, limit: int = 200) -> dict:

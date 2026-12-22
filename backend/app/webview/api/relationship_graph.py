@@ -1,0 +1,48 @@
+"""关系图谱的本地调用入口。账号从当前设置获取，不接受前端指定归属。"""
+
+from __future__ import annotations
+
+import logging
+
+from ...services.relationship_graph import RelationshipGraph
+
+logger = logging.getLogger(__name__)
+
+
+class RelationshipGraphApiMixin:
+    def _graph_call(self, operation, *args, **kwargs):
+        try:
+            account = self._get_active_wechat_account_wxid()
+            value = operation(RelationshipGraph(account), *args, **kwargs)
+            if account != self._get_active_wechat_account_wxid():
+                return {"ok": False, "error": "当前账号已变化，请刷新"}
+            return {"ok": True, "data": value}
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        except Exception:
+            logger.exception("关系图谱操作失败，方法 %s", operation.__name__)
+            return {"ok": False, "error": "图谱操作失败，请重试"}
+
+    def build_relationship_graph(self, conversation_id: int | None = None, limit: int = 200):
+        if conversation_id is None:
+            return self._graph_call(RelationshipGraph.build_next, limit)
+        return self._graph_call(RelationshipGraph.build_batch, conversation_id, limit)
+
+    def get_relationship_overview(self, focus_id: int, as_of: int | None = None,
+                                  limit: int = 12, offset: int = 0):
+        return self._graph_call(RelationshipGraph.overview, focus_id, as_of, limit, offset)
+
+    def get_relationship_timeline(self, left_id: int, right_id: int | None = None,
+                                  limit: int = 30, before: list | None = None):
+        return self._graph_call(RelationshipGraph.timeline, left_id, right_id, limit, before)
+
+    def get_relationship_evidence(self, claim_id: int, limit: int = 20, before_id: int | None = None):
+        return self._graph_call(RelationshipGraph.evidence, claim_id, limit, before_id)
+
+    def get_pending_relationships(self, after_id: int = 0, limit: int = 30):
+        return self._graph_call(RelationshipGraph.pending, after_id, limit)
+
+    def correct_relationship(self, claim_id: int, expected_revision: int,
+                             object_id: int | None = None, reject: bool = False):
+        return self._graph_call(RelationshipGraph.correct, claim_id, expected_revision,
+                                object_id=object_id, reject=reject)

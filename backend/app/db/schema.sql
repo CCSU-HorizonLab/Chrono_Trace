@@ -1079,3 +1079,117 @@ CREATE TABLE IF NOT EXISTS qa_query_log (
 );
 CREATE INDEX IF NOT EXISTS idx_qa_query_log_conv
 ON qa_query_log(conversation_id, created_at DESC);
+
+-- 人物关系图谱。身份键按账号隔离，展示名不参与唯一性判断。
+CREATE TABLE IF NOT EXISTS graph_node (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_wxid TEXT NOT NULL CHECK (length(trim(account_wxid)) > 0),
+    kind TEXT NOT NULL CHECK (kind IN ('person','event','organization')),
+    source_key TEXT NOT NULL,
+    display_name TEXT NOT NULL,
+    conversation_id INTEGER REFERENCES conversations(id) ON DELETE CASCADE,
+    UNIQUE (account_wxid, kind, source_key),
+    UNIQUE (account_wxid, id)
+);
+CREATE INDEX IF NOT EXISTS idx_graph_node_conversation ON graph_node(conversation_id);
+
+CREATE VIEW IF NOT EXISTS graph_visible_node AS
+SELECT n.* FROM graph_node n
+WHERE n.conversation_id IS NULL OR EXISTS (
+    SELECT 1 FROM conversations c WHERE c.id=n.conversation_id
+        AND c.account_wxid=n.account_wxid AND c.platform='wechat'
+        AND c.conversation_type='private' AND c.is_deleted=0
+        AND n.source_key='wx:' || c.username
+);
+
+-- 主张保留方向、陈述人和有效期。同一陈述的重复出处只增加证据。
+-- identity_key 固定为首次抽取的身份，重跑不能覆盖手动纠错。
+CREATE TABLE IF NOT EXISTS graph_claim (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_wxid TEXT NOT NULL,
+    identity_key TEXT NOT NULL,
+    subject_id INTEGER NOT NULL,
+    predicate TEXT NOT NULL CHECK (length(trim(predicate)) > 0),
+    object_id INTEGER NOT NULL,
+    speaker_id INTEGER NOT NULL,
+    valid_from INTEGER,
+    valid_to INTEGER,
+    recorded_at INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+    state TEXT NOT NULL CHECK (state IN ('pending','active','rejected')),
+    revision INTEGER NOT NULL DEFAULT 1,
+    CHECK (subject_id <> object_id),
+    CHECK (valid_from IS NULL OR valid_to IS NULL OR valid_from < valid_to),
+    UNIQUE (account_wxid, id),
+    UNIQUE (account_wxid, identity_key),
+    FOREIGN KEY (account_wxid, subject_id) REFERENCES graph_node(account_wxid,id) ON DELETE CASCADE,
+    FOREIGN KEY (account_wxid, object_id) REFERENCES graph_node(account_wxid,id) ON DELETE CASCADE,
+    FOREIGN KEY (account_wxid, speaker_id) REFERENCES graph_node(account_wxid,id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_graph_claim_subject ON graph_claim(account_wxid,subject_id,state,object_id);
+CREATE INDEX IF NOT EXISTS idx_graph_claim_object ON graph_claim(account_wxid,object_id,state,subject_id);
+CREATE INDEX IF NOT EXISTS idx_graph_claim_speaker ON graph_claim(account_wxid,speaker_id);
+
+CREATE TABLE IF NOT EXISTS graph_evidence (
+    account_wxid TEXT NOT NULL,
+    claim_id INTEGER NOT NULL,
+    message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    PRIMARY KEY (account_wxid, claim_id, message_id),
+    FOREIGN KEY (account_wxid, claim_id) REFERENCES graph_claim(account_wxid,id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_graph_evidence_message ON graph_evidence(message_id);
+
+-- 所有读路径只接受仍可见的出处。拒绝、删源、会话隐藏均立即生效。
+CREATE VIEW IF NOT EXISTS graph_visible_evidence AS
+SELECT g.id AS claim_id, g.account_wxid, g.subject_id, g.object_id, g.speaker_id,
+       g.predicate, g.valid_from, g.valid_to, g.state, g.revision,
+       s.display_name AS subject_name, o.display_name AS object_name, o.kind AS object_kind,
+       m.id AS message_id, m.timestamp AS message_time, m.conversation_id
+FROM graph_claim g
+JOIN graph_evidence e ON e.account_wxid=g.account_wxid AND e.claim_id=g.id
+JOIN messages m ON m.id=e.message_id
+JOIN conversations c ON c.id=m.conversation_id AND c.account_wxid=g.account_wxid
+JOIN graph_visible_node s ON s.id=g.subject_id AND s.account_wxid=g.account_wxid
+JOIN graph_visible_node o ON o.id=g.object_id AND o.account_wxid=g.account_wxid
+JOIN graph_visible_node p ON p.id=g.speaker_id AND p.account_wxid=g.account_wxid
+WHERE g.state <> 'rejected' AND c.is_deleted=0 AND c.platform='wechat'
+  AND c.conversation_type='private';
+
+-- messages 的账号属于会话，不能只验证消息 ID 存在。
+CREATE TRIGGER IF NOT EXISTS graph_evidence_scope BEFORE INSERT ON graph_evidence
+WHEN NOT EXISTS (
+    SELECT 1 FROM messages m JOIN conversations c ON c.id=m.conversation_id
+    WHERE m.id=NEW.message_id AND c.account_wxid=NEW.account_wxid
+      AND c.platform='wechat' AND c.conversation_type='private' AND c.is_deleted=0
+)
+BEGIN
+    SELECT RAISE(ABORT, 'invalid graph evidence scope');
+END;
+
+-- 原消息被修订后不能继续用旧结论解释新文本。重新扫描时再建立出处。
+CREATE TRIGGER IF NOT EXISTS graph_invalidate_message
+AFTER UPDATE OF content,conversation_id,is_sender,message_type,timestamp ON messages
+WHEN OLD.content IS NOT NEW.content OR OLD.conversation_id <> NEW.conversation_id
+    OR OLD.is_sender <> NEW.is_sender OR OLD.message_type <> NEW.message_type
+    OR OLD.timestamp <> NEW.timestamp
+BEGIN
+    DELETE FROM graph_evidence WHERE message_id=OLD.id;
+    DELETE FROM graph_checkpoint WHERE conversation_id IN (OLD.conversation_id, NEW.conversation_id);
+END;
+
+CREATE TABLE IF NOT EXISTS graph_checkpoint (
+    conversation_id INTEGER PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+    account_wxid TEXT NOT NULL,
+    last_message_id INTEGER NOT NULL,
+    version INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS graph_revision (
+    account_wxid TEXT NOT NULL,
+    claim_id INTEGER NOT NULL,
+    revision INTEGER NOT NULL,
+    previous_object_id INTEGER NOT NULL,
+    previous_state TEXT NOT NULL,
+    recorded_at INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+    PRIMARY KEY (account_wxid, claim_id, revision),
+    FOREIGN KEY (account_wxid, claim_id) REFERENCES graph_claim(account_wxid,id) ON DELETE CASCADE
+);

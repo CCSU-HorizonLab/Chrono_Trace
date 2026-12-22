@@ -1,0 +1,138 @@
+"""读取时聚合可见事实。原文仅在显式回查时返回，不拼进回复。"""
+
+from __future__ import annotations
+
+import sqlite3
+import time
+
+
+class GraphQueries:
+    db: sqlite3.Connection
+    account: str
+
+    @staticmethod
+    def _limit(value, maximum=100):
+        if type(value) is not int or not 1 <= value <= maximum:
+            raise ValueError(f"每批数量应在 1 到 {maximum} 之间")
+        return value
+
+    def _visible_node(self, node_id, kind=None):
+        row = self.db.execute(
+            "SELECT * FROM graph_visible_node WHERE account_wxid=? AND id=?",
+            (self.account, node_id),
+        ).fetchone()
+        if not row or (kind and row["kind"] != kind):
+            raise ValueError("节点不存在、类型不匹配或当前不可见")
+        return row
+
+    def overview(self, focus_id: int, as_of: int | None = None, limit: int = 12, offset: int = 0) -> dict:
+        """只展开焦点的一跳及共同事件，不对多人活动做全图两两投影。"""
+        focus = self._visible_node(focus_id, "person")
+        if type(offset) is not int or offset < 0:
+            raise ValueError("分页位置无效")
+        when = int(time.time()) if as_of is None else as_of
+        args = {"account": self.account, "focus": focus_id, "at": when,
+                "count": self._limit(limit) + 1, "offset": offset}
+        # 私聊本身只是导航项，不构成朋友关系，不计入额外关系数。
+        rows = self.db.execute(
+            """WITH links AS (
+                 SELECT CASE WHEN subject_id=:focus THEN object_id ELSE subject_id END AS peer,
+                        predicate AS label, message_time AS ts, 2 AS priority
+                 FROM graph_visible_evidence
+                 WHERE account_wxid=:account AND state='active' AND object_kind='person'
+                   AND (subject_id=:focus OR object_id=:focus) AND message_time<=:at
+                   AND (valid_from IS NULL OR valid_from<=:at) AND (valid_to IS NULL OR valid_to>:at)
+                 UNION ALL
+                 SELECT b.subject_id, CASE a.object_kind WHEN 'event' THEN '共同参与' ELSE '共同组织' END,
+                        max(a.ts,b.message_time), 1
+                 FROM (
+                     SELECT object_id,object_kind,max(message_time) AS ts FROM graph_visible_evidence
+                     WHERE account_wxid=:account AND subject_id=:focus AND state='active'
+                       AND object_kind<>'person' AND message_time<=:at
+                       AND (valid_from IS NULL OR valid_from<=:at) AND (valid_to IS NULL OR valid_to>:at)
+                     GROUP BY object_id,object_kind
+                 ) a JOIN graph_visible_evidence b ON b.object_id=a.object_id AND b.account_wxid=:account
+                 WHERE b.subject_id<>:focus AND b.state='active' AND b.message_time<=:at
+                   AND (b.valid_from IS NULL OR b.valid_from<=:at) AND (b.valid_to IS NULL OR b.valid_to>:at)
+                 UNION ALL
+                 SELECT n.id,'私聊',0,0 FROM graph_visible_node n
+                 WHERE n.account_wxid=:account AND n.conversation_id IS NOT NULL AND :self
+                   AND EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id=n.conversation_id
+                               AND m.timestamp<=:at)
+               ), labels AS (
+                 SELECT peer,label,priority,max(ts) AS latest FROM links GROUP BY peer,label,priority
+               ), ranked AS (
+                 SELECT *, row_number() OVER (PARTITION BY peer ORDER BY priority DESC,latest DESC,label) AS pos,
+                        sum(priority=2) OVER (PARTITION BY peer) AS kinds FROM labels
+               )
+               SELECT r.peer AS node_id,n.display_name,r.label,max(0,r.kinds-1) AS additional_types,
+                      CASE r.priority WHEN 2 THEN 'direct' WHEN 1 THEN 'shared' ELSE 'conversation' END AS basis
+               FROM ranked r JOIN graph_visible_node n ON n.id=r.peer AND n.account_wxid=:account
+               WHERE pos=1 ORDER BY r.priority DESC,r.latest DESC,r.peer LIMIT :count OFFSET :offset""",
+            {**args, "self": focus["source_key"] == "self"},
+        ).fetchall()
+        return {"focus_id": focus_id, "edges": [dict(r) for r in rows[:limit]],
+                "next_offset": offset + limit if len(rows) > limit else None}
+
+    def timeline(self, left_id: int, right_id: int | None = None, limit: int = 30,
+                 before: tuple[int, int] | None = None) -> list[dict]:
+        """按最后一条可见证据排序，保留实际有效期。双人查询同时返回共同事件双方的角色。"""
+        self._visible_node(left_id, "person")
+        if right_id is not None:
+            self._visible_node(right_id, "person")
+            if right_id == left_id:
+                raise ValueError("请选择两个不同的人物")
+        if before is not None and (not isinstance(before, (tuple, list)) or len(before) != 2
+                                   or any(type(i) is not int for i in before)):
+            raise ValueError("时间线游标无效")
+        ts, key = before or (2**63 - 1, 2**63 - 1)
+        return [dict(row) for row in self.db.execute(
+            """SELECT claim_id,subject_id,subject_name,predicate,object_id,object_name,object_kind,
+                      speaker_id,valid_from,valid_to,revision,COUNT(*) AS evidence_count,
+                      min(message_time) AS first_seen,max(message_time) AS last_seen
+               FROM graph_visible_evidence g
+               WHERE account_wxid=:account AND state='active'
+               AND ((:right IS NULL AND (subject_id=:left OR object_id=:left))
+                 OR (subject_id=:left AND object_id=:right) OR (subject_id=:right AND object_id=:left)
+                 OR (object_kind<>'person' AND subject_id IN (:left,:right) AND :right IS NOT NULL
+                     AND EXISTS (SELECT 1 FROM graph_visible_evidence other
+                         WHERE other.account_wxid=:account AND other.state='active'
+                         AND other.object_id=g.object_id AND other.subject_id IN (:left,:right)
+                         AND other.subject_id<>g.subject_id)))
+               GROUP BY claim_id HAVING (max(message_time),claim_id)<(:ts,:key)
+               ORDER BY last_seen DESC,claim_id DESC LIMIT :count""",
+            {"account": self.account, "left": left_id, "right": right_id,
+             "ts": ts, "key": key, "count": self._limit(limit)},
+        )]
+
+    def evidence(self, claim_id: int, limit: int = 20, before_id: int | None = None) -> list[dict]:
+        return [dict(row) for row in self.db.execute(
+            """SELECT e.message_id,e.conversation_id,e.message_time,e.speaker_id,m.content
+               FROM graph_visible_evidence e JOIN messages m ON m.id=e.message_id
+               WHERE e.account_wxid=? AND e.claim_id=? AND (? IS NULL OR e.message_id<?)
+               ORDER BY e.message_id DESC LIMIT ?""",
+            (self.account, claim_id, before_id, before_id, self._limit(limit)),
+        )]
+
+    def pending(self, after_id: int = 0, limit: int = 30) -> list[dict]:
+        """只给出可核对的候选。即使只有一个同名联系人，也不擅自绑定。"""
+        rows = self.db.execute(
+            """SELECT DISTINCT claim_id,revision,subject_id,subject_name,predicate,object_id,object_name
+               FROM graph_visible_evidence WHERE account_wxid=? AND state='pending'
+               AND claim_id>? ORDER BY claim_id LIMIT ?""",
+            (self.account, after_id, self._limit(limit)),
+        ).fetchall()
+        if not rows:
+            return []
+        by_name = {}
+        for peer in self.db.execute(
+            """SELECT n.id,n.display_name,c.nickname,c.remark,p.nickname,p.remark,p.alias
+               FROM graph_visible_node n JOIN conversations c ON c.id=n.conversation_id
+               LEFT JOIN contacts p ON p.account_wxid=c.account_wxid AND p.username=c.username
+                                    AND p.is_deleted=0
+               WHERE n.account_wxid=? ORDER BY n.id""", (self.account,),
+        ):
+            for label in set(peer[1:]):
+                if label:
+                    by_name.setdefault(label, []).append(peer["id"])
+        return [{**dict(row), "candidate_ids": by_name.get(row["object_name"], [])} for row in rows]

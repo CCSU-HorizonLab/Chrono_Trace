@@ -27,9 +27,13 @@
 
 **身份依据。** 私聊名片仅在原始结构保留有效账号时建立“转发名片”或“收到名片”关系。日后导入同一账号的私聊，原节点可沿用。回查只返回名片占位符和消息位置，不输出名片 XML。文本提及使用同账号的显示名、昵称、备注和别名召回候选。即使匹配名唯一也不会据此直接确认关系。
 
-**增量与纠错。** 每批在同一短事务内写结果和检查点。新导入的历史消息按入库 ID 补扫，原文修改时撤回相关证据并重置受影响会话的游标。关系摘要从可见证据即时计算。第一版修订记录用于防止重跑覆盖人工更正，未开放撤销、图谱到回复的自动注入、推理依赖和群聊增强。
+**增量与纠错。** 每批在同一短事务内写结果和检查点。新导入的历史消息按入库 ID 补扫，原文修改时撤回相关证据并重置受影响会话的游标。关系摘要从可见证据即时计算。第一版修订记录用于防止重跑覆盖人工更正，未开放撤销、通用推理依赖和群聊增强。
 
-**验证。** 用 `python -m pytest -q backend/tests/test_relationship_graph.py` 运行[隔离库测试](../../backend/tests/test_relationship_graph.py)。测试包含跨账号拒绝、两人多种关系、有效期、同名改绑、删源、迟到消息、局部重扫、故障回滚和桥接调用。
+**回复建议。** [建议入口](../../backend/app/services/realtime/relationship_context.py) 优先读取本次手动问题。没有具体要求或只问“怎么回”时，才读取净化后最后一句对方消息。[交接检索](../../backend/app/services/relationship_graph/retrieval.py) 只对当前交出人会话中明确询问相同资料和分工的问题生效。例如“展板标题错了，找谁改？”可提示先向周宁核实安排。姓名取自当前对方提过的称呼，另一段私聊只核对职责。只收件、职责不同、同名、重复交接、相关私聊未扫完、来源撤销或交出时间超过 90 天时不推荐人选。90 天是可复测的工程初值，不改变历史记录。
+
+设置 `relationship_graph_mode` 默认 `graph`，可用 `off` 回放原链路。仅明确配置为本机回环地址且开启记忆时参与建议，严格隐私、远端或未知地址一律跳过。只在原有用户提示剩余的 3000 字符预算中整条加入，新增正文最多 220 字符，不截断原提示。命中后 `rag_context` 返回 `graph_kind`、`graph_claim_ids` 和 `graph_message_ids`，按主张 ID 调用 `get_relationship_evidence` 核对。发送清单保留 ID 和提示哈希，含图谱的提示不落诊断快照。标记反映模型实际收到的材料，无法证明模型采纳了哪一条。
+
+**验证。** 用 `python -m pytest -q backend/tests/test_relationship_graph.py backend/tests/test_relationship_worker.py backend/tests/test_relationship_reply.py` 运行[隔离库测试](../../backend/tests/test_relationship_graph.py)和[建议测试](../../backend/tests/test_relationship_reply.py)。覆盖跨账号拒绝、两人多种关系、有效期、同名改绑、删源、迟到消息、局部重扫、故障回滚、桥接调用、提示预算与发送清单。生成测试替换模型调用，不代表模型回答的准确率。
 
 ## 工程边界
 

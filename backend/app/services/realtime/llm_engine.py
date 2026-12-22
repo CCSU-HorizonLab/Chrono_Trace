@@ -19,6 +19,7 @@ if TYPE_CHECKING:
 
 from .providers.models import normalize_text
 from .recent_window import KIND_TRANSFER_EVENT, purify_recent_window, transfer_event_line
+from . import relationship_context
 from .suggestion_engine import SuggestionEngine, SuggestionResult
 # SYSTEM_PROMPT 仅为兼容旧测试的 llm_engine.SYSTEM_PROMPT 引用而再导出
 from .llm_client import LlmClientMixin, SYSTEM_PROMPT
@@ -355,17 +356,14 @@ class LLMSuggestionEngine(SuggestionParsingMixin, LlmClientMixin, SuggestionEngi
             message="提示词已构建",
             prompt_chars=len(user_prompt),
         )
-        _print(f"[LLM Engine] 📤 发送 prompt ({len(user_prompt)} 字符):")
-        _print(f"{'─'*50}")
-        _print(user_prompt)
-        _print(f"{'─'*50}")
+        _print(f"[LLM Engine] 📤 发送 prompt ({len(user_prompt)} 字符)")
 
         try:
             if self._is_reasoning_model(model_config.get("model_id", "")):
                 analysis_text = self._generate_reasoning_analysis(model_config, user_prompt)
-                _print(f"[LLM Engine] 🧠 分析阶段输出 ({len(analysis_text)} 字符): {analysis_text[:300]}")
+                _print(f"[LLM Engine] 🧠 分析阶段输出 ({len(analysis_text)} 字符)")
                 response_text = self._format_reasoning_result(model_config, user_prompt, analysis_text)
-                _print(f"[LLM Engine] 📥 格式化阶段输出 ({len(response_text)} 字符): {response_text[:300]}")
+                _print(f"[LLM Engine] 📥 格式化阶段输出 ({len(response_text)} 字符)")
                 result = self._parse_response(
                     response_text,
                     trigger_type,
@@ -375,7 +373,7 @@ class LLMSuggestionEngine(SuggestionParsingMixin, LlmClientMixin, SuggestionEngi
                 if not result:
                     repaired_text = self._repair_response(model_config, user_prompt, analysis_text)
                     if repaired_text:
-                        _print(f"[LLM Engine] 🩹 修复后响应: {repaired_text[:300]}")
+                        _print(f"[LLM Engine] 🩹 修复后响应 ({len(repaired_text)} 字符)")
                         result = self._parse_response(
                             repaired_text,
                             trigger_type,
@@ -393,7 +391,6 @@ class LLMSuggestionEngine(SuggestionParsingMixin, LlmClientMixin, SuggestionEngi
                     stream_callback=stream_callback,
                 )
                 _print(f"[LLM Engine] 📥 收到响应 ({len(response_text)} 字符):")
-                _print(f"[LLM Engine] 响应内容: {response_text[:300]}")
 
                 # 解析响应
                 self._emit_stream(stream_callback, "stage", stage="parse", message="解析结果")
@@ -406,7 +403,7 @@ class LLMSuggestionEngine(SuggestionParsingMixin, LlmClientMixin, SuggestionEngi
                 if not result:
                     repaired_text = self._repair_response(model_config, user_prompt, response_text)
                     if repaired_text:
-                        _print(f"[LLM Engine] 🩹 修复后响应: {repaired_text[:300]}")
+                        _print(f"[LLM Engine] 🩹 修复后响应 ({len(repaired_text)} 字符)")
                         result = self._parse_response(
                             repaired_text,
                             trigger_type,
@@ -431,9 +428,6 @@ class LLMSuggestionEngine(SuggestionParsingMixin, LlmClientMixin, SuggestionEngi
                     return result
 
                 _print("[LLM Engine] ✅ LLM 生成成功!")
-                _print(f"[LLM Engine] 思考过程: {result.thought_process}")
-                _print(f"[LLM Engine] 摘要: {result.summary}")
-                _print(f"[LLM Engine] 话术: {result.speeches}")
                 _print(f"{'='*60}\n")
                 self._emit_stream(stream_callback, "stage", stage="done", message="生成完成")
                 return result
@@ -692,6 +686,18 @@ class LLMSuggestionEngine(SuggestionParsingMixin, LlmClientMixin, SuggestionEngi
         debug = context.get("_rag_debug") if isinstance(context, dict) else None
         retrieval_context = context.get("retrieval_context") if isinstance(context, dict) else None
         manifest = context.get("_rag_sent_manifest") if isinstance(context, dict) else None
+        if isinstance(manifest, dict) and manifest.get("graph_claim_ids"):
+            ids = manifest["graph_claim_ids"]
+            return {
+                "state": "relationship_graph",
+                "label": "已参考交接与分工记录",
+                "hit_count": int((debug or {}).get("rag_hit_count") or 0) + len(ids),
+                "referenced_count": len(manifest.get("document_ids") or []) + len(ids),
+                "graph_kind": manifest["graph_kind"],
+                "graph_claim_ids": ids,
+                "graph_message_ids": manifest["graph_message_ids"],
+                "log_id": context.get("_rag_log_id"),
+            }
         if not isinstance(debug, dict) or not debug.get("rag_enabled"):
             return {
                 "state": "hidden",
@@ -807,7 +813,7 @@ class LLMSuggestionEngine(SuggestionParsingMixin, LlmClientMixin, SuggestionEngi
             try:
                 from .rag.config import load_rag_settings
 
-                if load_rag_settings().get("rag_prompt_snapshot_enabled"):
+                if not manifest.get("graph_claim_ids") and load_rag_settings().get("rag_prompt_snapshot_enabled"):
                     snapshot = context.get("_rag_final_prompt")
             except Exception:
                 snapshot = None
@@ -1351,6 +1357,8 @@ class LLMSuggestionEngine(SuggestionParsingMixin, LlmClientMixin, SuggestionEngi
                 parts.append(f"  {time_label}: {summary}")
 
         retrieval_context = context.get("retrieval_context")
+        no_hit_range = None
+        fact_guard_index = None
         rendered_fact_ids: list[Any] = []
         rendered_doc_ids: list[Any] = []
         if retrieval_context:
@@ -1362,6 +1370,7 @@ class LLMSuggestionEngine(SuggestionParsingMixin, LlmClientMixin, SuggestionEngi
             query_mode = str(memory_intent.get("mode") or "unknown") if isinstance(memory_intent, dict) else "unknown"
             time_strategy = "近期优先" if any(token in query for token in ("刚刚", "刚才", "上次", "之前")) else "相关优先"
             if no_hit_guard:
+                start = len(parts)
                 parts.append("\n【历史记忆检索结果】")
                 parts.append("  检索状态：no_hit")
                 parts.append(f"  查询意图：{query_mode}")
@@ -1375,6 +1384,7 @@ class LLMSuggestionEngine(SuggestionParsingMixin, LlmClientMixin, SuggestionEngi
                     parts.append("  可以建议用户自然追问对方确认；不要生成建议卡片，除非用户明确要求话术。")
                 else:
                     parts.append("  可以基于最近对话生成保守话术；优先建议自然追问对方确认。")
+                no_hit_range = slice(start, len(parts))
             elif items and retrieval_status == "weak_hit":
                 parts.append("\n【联系人关系背景】")
                 parts.append("  检索状态：weak_hit")
@@ -1439,6 +1449,7 @@ class LLMSuggestionEngine(SuggestionParsingMixin, LlmClientMixin, SuggestionEngi
                                 f"证据消息：{','.join(str(value) for value in evidence_ids) or '未知'}"
                             )
                 if memory_items:
+                    fact_guard_index = len(parts)
                     parts.append("  要求：只能基于以上结果回答历史细节；如果结果未包含具体细节，必须说没查到。")
                     parts.append(
                         "  区分：只有标注 主体=共同 的事实是双方共同经历；主体=对方/我 的是各自的兴趣或行为，"
@@ -1563,6 +1574,22 @@ class LLMSuggestionEngine(SuggestionParsingMixin, LlmClientMixin, SuggestionEngi
             parts.append("  任何过度完整、过度客套、像心理咨询模板的话")
 
         parts.append("\n请根据以上信息生成思考过程和沟通建议（纯 JSON 输出）：")
+        graph_ref = None
+        if needs_facts:
+            heading = "\n【关系图谱参考】"
+            remaining = relationship_context.PROMPT_LIMIT - len("\n".join(parts)) - len(heading) - 1
+            graph_ref, reason = relationship_context.for_reply(
+                context, purified["chat_window"], model_config, remaining,
+            )
+            if graph_ref:
+                if no_hit_range is not None:
+                    parts[no_hit_range] = ["\n普通记忆未命中。可按图谱提示核实分工，不要补充其他历史细节。"]
+                elif fact_guard_index is not None:
+                    parts[fact_guard_index] = "  仅按检索记录和图谱提示回答，未覆盖的细节须说明未知。"
+                parts.insert(-1, heading + graph_ref.text)
+                sent_blocks.append("relationship_graph")
+            elif reason:
+                excluded_reasons.append({"kind": "relationship_graph", "reason": reason})
         prompt = "\n".join(parts)
         total_chars = len(prompt)
         _print(f"[LLM Engine] 📏 Prompt 总长度: {total_chars} 字符")
@@ -1602,6 +1629,9 @@ class LLMSuggestionEngine(SuggestionParsingMixin, LlmClientMixin, SuggestionEngi
             "blocks": sent_blocks,
             "fact_ids": [value for value in rendered_fact_ids if value is not None],
             "document_ids": [value for value in rendered_doc_ids if value is not None],
+            "graph_kind": graph_ref.kind if graph_ref else None,
+            "graph_claim_ids": list(graph_ref.claim_ids) if graph_ref else [],
+            "graph_message_ids": list(graph_ref.message_ids) if graph_ref else [],
             "policy_ids": (
                 [relationship_policy.get("state_id")]
                 if "relationship_policy" in sent_blocks and relationship_policy

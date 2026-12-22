@@ -36,6 +36,7 @@ RAG_DEFAULTS: dict[str, Any] = {
     "rag_structured_fact_extraction_enabled": False,
     "rag_relationship_policy_injection_enabled": True,
     "rag_prompt_snapshot_enabled": False,
+    "relationship_graph_mode": "graph",
 }
 
 
@@ -132,6 +133,8 @@ def apply_rag_defaults(settings: dict[str, Any]) -> dict[str, Any]:
         settings["rag_embedding_provider"] = "local"
     if settings.get("rag_privacy_mode") not in {"balanced", "strict", "raw_local"}:
         settings["rag_privacy_mode"] = "balanced"
+    if settings.get("relationship_graph_mode") not in ("off", "graph"):
+        settings["relationship_graph_mode"] = "off"
     return settings
 
 

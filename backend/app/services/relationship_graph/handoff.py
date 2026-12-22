@@ -24,7 +24,7 @@ _RECEIVED = re.compile(
     re.I,
 )
 _GENERIC = {"文件", "源文件", "资料", "表格", "照片", "视频", "文档", "初稿", "样稿", "清单", "稿件"}
-_DUTIES = ("改稿", "修改", "排版", "更新", "校对", "审核", "修订", "对接", "汇总", "整理", "印刷", "制作", "设计", "维护", "剪辑")
+DUTIES = ("改稿", "修改", "排版", "更新", "校对", "审核", "修订", "对接", "汇总", "整理", "印刷", "制作", "设计", "维护", "剪辑")
 
 
 @dataclass(frozen=True)
@@ -62,7 +62,7 @@ def parse_handoff(text: str) -> Handoff | None:
         return None
     item = match["item"]
     task = match["do"] or match["task"] or ""
-    duty = next((d for d in _DUTIES if task.endswith(d)), "")
+    duty = next((d for d in DUTIES if task.endswith(d)), "")
     if task and not duty:
         return None
     topic = task[:-len(duty)] if duty else ""
@@ -81,19 +81,19 @@ class Pair:
     recipient: sqlite3.Row
 
 
-def matched_handoffs(db, account: str, focus: int, at: int) -> list[Pair]:
+def matched_handoffs(db, account: str, focus: int, at: int, *, item: str | None = None) -> list[Pair]:
     """只查询焦点人物涉及的资料，用有界时间窗排除重名、多次交接和未来证据。"""
     rows = db.execute(
         """SELECT h.side,h.counterpart,h.item,h.duty,h.claim_id,h.message_id,
-                  e.subject_id,e.subject_name,e.object_id,e.object_name,e.message_time,c.username
+                  e.subject_id,e.subject_name,e.object_id,e.object_name,e.message_time,c.username,e.conversation_id
            FROM graph_handoff h JOIN graph_visible_evidence e
              ON e.account_wxid=h.account_wxid AND e.claim_id=h.claim_id AND e.message_id=h.message_id
            JOIN conversations c ON c.id=e.conversation_id
            WHERE h.account_wxid=:account AND e.state='active' AND e.revision=1
-             AND e.message_time<=:at AND h.item IN (
+             AND e.message_time<=:at AND (:item IS NULL OR h.item=:item) AND h.item IN (
                 SELECT item FROM graph_handoff WHERE account_wxid=:account AND actor_id=:focus)
            ORDER BY e.message_time,h.message_id""",
-        {"account": account, "focus": focus, "at": at},
+        {"account": account, "focus": focus, "at": at, "item": item},
     ).fetchall()
     if not rows:
         return []

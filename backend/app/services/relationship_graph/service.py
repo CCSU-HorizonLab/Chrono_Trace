@@ -9,6 +9,7 @@ from contextlib import closing
 from ...db.connection import get_db, write_transaction
 from ..wechat.contact_filters import is_excluded_contact_username
 from . import extract
+from .handoff import parse_handoff, save_signal
 from .identity import contact_card
 from .queries import GraphQueries
 
@@ -169,15 +170,20 @@ class RelationshipGraph(GraphQueries):
                 if row["message_type"] == 42:
                     matched += self._record_card(row, owner, peer)
                     continue
-                fact = extract.extract(row["content"])
+                # 本轮只在私聊对方的第一人称自述间核对交接，不能把本人的转述当成对方确认。
+                signal = None if row["is_sender"] else parse_handoff(row["content"])
+                fact = (extract.Statement(signal.role, "event", signal.item)
+                        if signal else extract.extract(row["content"]))
                 if fact is None:
                     continue
                 speaker, other = (owner, peer) if row["is_sender"] else (peer, owner)
                 # 没有跨消息身份依据时，每次提及独立建节点。重名人物不自动合并。
                 target = (self._node(fact.kind, f"source:{cursor}:{fact.label}", fact.label)
                           if fact.label else other)
-                self._write(cursor, speaker, fact.predicate, target, speaker, None, None,
-                            pending=fact.kind == "person" and bool(fact.label))
+                claim = self._write(cursor, speaker, fact.predicate, target, speaker, None, None,
+                                    pending=fact.kind == "person" and bool(fact.label))
+                if signal:
+                    save_signal(self.db, self.account, claim, cursor, speaker, signal)
                 matched += 1
             if rows or not checkpoint:
                 self.db.execute(

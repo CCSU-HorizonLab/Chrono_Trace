@@ -1138,6 +1138,24 @@ CREATE TABLE IF NOT EXISTS graph_evidence (
 );
 CREATE INDEX IF NOT EXISTS idx_graph_evidence_message ON graph_evidence(message_id);
 
+-- 每条交接自述保留独立事件。配对仅是读取投影，删源、否认或重名可立即拆开。
+CREATE TABLE IF NOT EXISTS graph_handoff (
+    account_wxid TEXT NOT NULL,
+    claim_id INTEGER NOT NULL,
+    message_id INTEGER NOT NULL,
+    actor_id INTEGER NOT NULL,
+    side TEXT NOT NULL CHECK (side IN ('sent','received')),
+    counterpart TEXT NOT NULL,
+    item TEXT NOT NULL,
+    duty TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY(account_wxid,claim_id),
+    FOREIGN KEY(account_wxid,claim_id,message_id)
+        REFERENCES graph_evidence(account_wxid,claim_id,message_id) ON DELETE CASCADE,
+    FOREIGN KEY(account_wxid,actor_id) REFERENCES graph_node(account_wxid,id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_graph_handoff_item ON graph_handoff(account_wxid,item);
+CREATE INDEX IF NOT EXISTS idx_graph_handoff_actor ON graph_handoff(account_wxid,actor_id,item);
+
 -- 所有读路径只接受仍可见的出处。拒绝、删源、会话隐藏均立即生效。
 CREATE VIEW IF NOT EXISTS graph_visible_evidence AS
 SELECT g.id AS claim_id, g.account_wxid, g.subject_id, g.object_id, g.speaker_id,

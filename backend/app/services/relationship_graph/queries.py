@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import time
 
+from .handoff import matched_handoffs
 from .identity import AliasDirectory
 
 
@@ -27,6 +29,25 @@ class GraphQueries:
             raise ValueError("节点不存在、类型不匹配或当前不可见")
         return row
 
+    def _event_projection(self, focus: int, at: int, *, overview=False):
+        # 投影只改事件 ID，原始两条陈述、各自的证据和纠错版本仍独立保存。
+        pairs = matched_handoffs(self.db, self.account, focus, at)
+        if not pairs:
+            return "projected AS NOT MATERIALIZED (SELECT *, object_id AS shared_id FROM graph_visible_evidence)", {}
+        mapping = {p.recipient["object_id"]: p.sender["object_id"] for p in pairs}
+        # 映射表只解析一次。相关子查询逐行展开 json_each 在长时间线上会近似立方增长。
+        scope = ("e.object_kind<>'person'" if overview else
+                 "(e.subject_id IN (:left,:right) OR e.object_id IN (:left,:right))")
+        return f"""
+            matches AS MATERIALIZED (SELECT cast(key AS INTEGER) AS receipt,value AS event
+                                      FROM json_each(:mapping)),
+            projected AS MATERIALIZED (
+                SELECT e.*,coalesce(m.event,e.object_id) AS shared_id
+                FROM graph_visible_evidence e LEFT JOIN matches m ON m.receipt=e.object_id
+                WHERE e.account_wxid=:account AND e.state='active' AND {scope}
+            )
+        """, {"mapping": json.dumps(mapping)}
+
     def overview(self, focus_id: int, as_of: int | None = None, limit: int = 12, offset: int = 0) -> dict:
         """只展开焦点的一跳及共同事件，不对多人活动做全图两两投影。"""
         focus = self._visible_node(focus_id, "person")
@@ -36,8 +57,9 @@ class GraphQueries:
         args = {"account": self.account, "focus": focus_id, "at": when,
                 "count": self._limit(limit) + 1, "offset": offset}
         # 私聊本身只是导航项，不构成朋友关系，不计入额外关系数。
+        projection, extra = self._event_projection(focus_id, when, overview=True)
         rows = self.db.execute(
-            """WITH links AS (
+            f"""WITH {projection}, links AS (
                  SELECT CASE WHEN subject_id=:focus THEN object_id ELSE subject_id END AS peer,
                         predicate AS label, message_time AS ts, 2 AS priority
                  FROM graph_visible_evidence
@@ -48,12 +70,12 @@ class GraphQueries:
                  SELECT b.subject_id, CASE a.object_kind WHEN 'event' THEN '共同参与' ELSE '共同组织' END,
                         max(a.ts,b.message_time), 1
                  FROM (
-                     SELECT object_id,object_kind,max(message_time) AS ts FROM graph_visible_evidence
+                     SELECT shared_id,object_kind,max(message_time) AS ts FROM projected
                      WHERE account_wxid=:account AND subject_id=:focus AND state='active'
                        AND object_kind<>'person' AND message_time<=:at
                        AND (valid_from IS NULL OR valid_from<=:at) AND (valid_to IS NULL OR valid_to>:at)
-                     GROUP BY object_id,object_kind
-                 ) a JOIN graph_visible_evidence b ON b.object_id=a.object_id AND b.account_wxid=:account
+                     GROUP BY shared_id,object_kind
+                 ) a JOIN projected b ON b.shared_id=a.shared_id AND b.account_wxid=:account
                  WHERE b.subject_id<>:focus AND b.state='active' AND b.message_time<=:at
                    AND (b.valid_from IS NULL OR b.valid_from<=:at) AND (b.valid_to IS NULL OR b.valid_to>:at)
                  UNION ALL
@@ -71,7 +93,7 @@ class GraphQueries:
                       CASE r.priority WHEN 2 THEN 'direct' WHEN 1 THEN 'shared' ELSE 'conversation' END AS basis
                FROM ranked r JOIN graph_visible_node n ON n.id=r.peer AND n.account_wxid=:account
                WHERE pos=1 ORDER BY r.priority DESC,r.latest DESC,r.peer LIMIT :count OFFSET :offset""",
-            {**args, "self": focus["source_key"] == "self"},
+            {**args, **extra, "self": focus["source_key"] == "self"},
         ).fetchall()
         return {"focus_id": focus_id, "edges": [dict(r) for r in rows[:limit]],
                 "next_offset": offset + limit if len(rows) > limit else None}
@@ -88,22 +110,24 @@ class GraphQueries:
                                    or any(type(i) is not int for i in before)):
             raise ValueError("时间线游标无效")
         ts, key = before or (2**63 - 1, 2**63 - 1)
+        projection, extra = self._event_projection(left_id, int(time.time()))
         return [dict(row) for row in self.db.execute(
-            """SELECT claim_id,subject_id,subject_name,predicate,object_id,object_name,object_kind,
+            f"""WITH {projection}
+               SELECT claim_id,subject_id,subject_name,predicate,shared_id AS object_id,object_name,object_kind,
                       speaker_id,valid_from,valid_to,revision,COUNT(*) AS evidence_count,
                       min(message_time) AS first_seen,max(message_time) AS last_seen
-               FROM graph_visible_evidence g
+               FROM projected g
                WHERE account_wxid=:account AND state='active'
                AND ((:right IS NULL AND (subject_id=:left OR object_id=:left))
                  OR (subject_id=:left AND object_id=:right) OR (subject_id=:right AND object_id=:left)
                  OR (object_kind<>'person' AND subject_id IN (:left,:right) AND :right IS NOT NULL
-                     AND EXISTS (SELECT 1 FROM graph_visible_evidence other
+                     AND EXISTS (SELECT 1 FROM projected other
                          WHERE other.account_wxid=:account AND other.state='active'
-                         AND other.object_id=g.object_id AND other.subject_id IN (:left,:right)
+                         AND other.shared_id=g.shared_id AND other.subject_id IN (:left,:right)
                          AND other.subject_id<>g.subject_id)))
                GROUP BY claim_id HAVING (max(message_time),claim_id)<(:ts,:key)
                ORDER BY last_seen DESC,claim_id DESC LIMIT :count""",
-            {"account": self.account, "left": left_id, "right": right_id,
+            {**extra, "account": self.account, "left": left_id, "right": right_id,
              "ts": ts, "key": key, "count": self._limit(limit)},
         )]
 

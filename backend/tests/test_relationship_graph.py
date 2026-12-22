@@ -95,8 +95,9 @@ def test_ambiguous_mention_correction_and_denial_survive_rebuild(db):
 def test_same_event_multiple_roles_and_distinct_occurrences(db):
     graph = RelationshipGraph("a")
     c1, c2 = chat(db, "lin", "小林"), chat(db, "zhou", "周宁")
-    m1 = say(db, c1, "展板源文件我交给周宁了。", 100)
-    m2 = say(db, c2, "收到小林的源文件了，展板改稿找我。", 110)
+    # 单测受信抽取器的显式事件键，和自动交接核对使用不同的原文。
+    m1 = say(db, c1, "一号展板的资料包已经放到周宁桌上了。", 100)
+    m2 = say(db, c2, "已签收，后期修改归我。", 110)
     a, b = [graph.build_batch(c)["peer_id"] for c in (c1, c2)]
     kwargs = dict(kind="event", key="exhibition-1", name="展板改稿")
     first = graph.record(m1, "交接", **kwargs)
@@ -291,3 +292,112 @@ def test_alias_index_checks_unbuilt_contacts_and_account_scope(db):
     assert AliasDirectory(db, "a").unique("Alice") is None
     assert g.pending()[0]["candidate_ids"] == [p]
     assert g.timeline(p) == []
+
+
+@pytest.mark.parametrize("first_sender", [True, False])
+@pytest.mark.parametrize("names,messages,duty", [
+    (("小林", "周宁"), ("展板源文件我交给周宁了。", "收到小林的源文件了，展板改稿找我。"), "改稿"),
+    (("李双", "陈青"), ("我把活动预算表交给了陈青。", "我收到了李双发来的活动预算表，后续我负责审核"), "审核"),
+])
+def test_automatic_cross_chat_handoff_in_either_order(db, first_sender, names, messages, duty):
+    graph = RelationshipGraph("a")
+    left, right = [chat(db, k, n) for k, n in zip(("from", "to"), names)]
+    m1 = say(db, left, messages[0], 100)
+    m2 = say(db, right, messages[1], 110)
+    one, two = (left, right) if first_sender else (right, left)
+    p = graph.build_batch(one)["peer_id"]
+    assert not graph.overview(p)["edges"]
+    q = graph.build_batch(two)["peer_id"]
+    for a, b in [(p, q), (q, p)]:
+        assert not graph.overview(a, as_of=105)["edges"]
+        edge, = graph.overview(a)["edges"]
+        assert (edge["basis"], edge["node_id"]) == ("shared", b)
+        received, sent = graph.timeline(a, b)
+        assert received["object_id"] == sent["object_id"]
+        assert received["predicate"] == "接收并负责" + duty and sent["predicate"] == "交出"
+        assert graph.evidence(sent["claim_id"])[0]["message_id"] == m1
+        assert graph.evidence(received["claim_id"])[0]["message_id"] == m2
+    # 用户否认一条后立即断开，另一方自述仍可回查，重放不会复活。
+    graph.correct(received["claim_id"], 1, reject=True)
+    db.execute("DELETE FROM graph_checkpoint")
+    graph.build_batch(right)
+    assert not graph.timeline(p, q) and not graph.overview(q)["edges"]
+    assert graph.evidence(sent["claim_id"])
+
+
+def test_cross_chat_alias_conflict_and_late_duplicate_break_projection(db):
+    g = RelationshipGraph("a")
+    left = chat(db, "a1", "小林")
+    right = chat(db, "a2", "陈青")
+    db.execute("UPDATE conversations SET remark='阿青' WHERE id=?", (right,))
+    say(db, left, "我已经把宣传海报发给阿青了", 100)
+    m = say(db, right, "我收到小林的宣传海报，后续排版找我", 110)
+    a, b = (g.build_batch(cid)["peer_id"] for cid in (left, right))
+    assert len(g.timeline(a, b)) == 2
+    # 其他账号的同名记录无影响，当前账号新增未处理的重名私聊必须使关联失效。
+    chat(db, "n1", "阿青", "b")
+    assert len(g.timeline(a, b)) == 2
+    duplicate = chat(db, "n2", "阿青")
+    assert not g.timeline(a, b)
+    db.execute("UPDATE conversations SET is_deleted=1 WHERE id=?", (duplicate,))
+    assert len(g.timeline(a, b)) == 2
+    repeated = say(db, left, "我把宣传海报发给阿青了", 105)
+    g.build_batch(left)
+    assert not g.timeline(a, b)
+    db.execute("DELETE FROM messages WHERE id=?", (repeated,))
+    assert len(g.timeline(a, b)) == 2
+    db.execute("UPDATE messages SET content='需要等通知' WHERE id=?", (m,))
+    assert not g.timeline(a, b) and not g.overview(a)["edges"]
+    assert db.execute("SELECT COUNT(*) FROM graph_handoff").fetchone()[0] == 1
+
+
+@pytest.mark.parametrize("receipt,at,mine", [
+    ("收到小林的源文件了，海报改稿找我", 200, False),
+    ("收到小林的展板源文件了，海报改稿找我", 200, False),
+    ("收到小张的展板源文件了，展板改稿找我", 200, False),
+    ("收到小林的源文件了，展板改稿找我", 90, False),
+    ("收到小林的源文件了，展板改稿找我", 86400 * 8, False),
+    ("收到小林的源文件了，展板改稿找我", 200, True),
+    ("我没收到小林的展板源文件", 200, False),
+])
+def test_handoff_requires_mutual_identification_and_same_item(db, receipt, at, mine):
+    graph = RelationshipGraph("a")
+    left, right = chat(db, "a1", "小林"), chat(db, "a2", "周宁")
+    say(db, left, "展板源文件我交给周宁了", 100)
+    say(db, right, receipt, at, mine)
+    one, two = (graph.build_batch(cid) for cid in (left, right))
+    assert not graph.timeline(one["peer_id"], two["peer_id"])
+
+
+@pytest.mark.parametrize("text", [
+    "你把展板源文件发给小周了", "他把展板源文件发给小周了", "我打算把展板源文件发给小周",
+    "明天我把展板源文件发给小周", "我把文件发给小周了", "展板源文件我发给小周了吗？",
+])
+def test_handoff_ignores_requests_and_ambiguous_sources(text):
+    from app.services.relationship_graph.handoff import parse_handoff
+
+    assert parse_handoff(text) is None
+
+
+def test_dense_handoff_history_uses_bounded_projection(db):
+    """用 SQLite 操作步数而非机器耗时约束交接投影，防止逐行重复解析。"""
+    graph = RelationshipGraph("a")
+    a, b = chat(db, "from", "小林"), chat(db, "to", "小周")
+    for i in range(125):
+        say(db, a, f"我把第{i}期活动预算表交给小周了", i * 10 + 1)
+        say(db, b, f"收到小林的第{i}期活动预算表了，我负责审核", i * 10 + 2)
+    left, right = [graph.build_batch(c)["peer_id"] for c in (a, b)]
+    remaining = 5000
+
+    def limit_steps():
+        nonlocal remaining
+        remaining -= 1
+        return remaining < 0
+
+    db.set_progress_handler(limit_steps, 1000)
+    try:
+        assert len(graph.overview(left)["edges"]) == 1
+        result = graph.timeline(left, right, limit=30)
+        assert len(result) == 30 and len({r["object_id"] for r in result}) == 15
+    finally:
+        db.set_progress_handler(None, 0)

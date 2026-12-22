@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 from .identity import normalize_label
 
-VERSION = 2
+VERSION = 3
 _RELATIONS = "朋友|同事|同学|室友|同桌|队友|合伙人|合作搭档|邻居"
 _PAIR = re.compile(rf"(?:咱俩|我们俩|我和你|你和我)(?:现在)?是({_RELATIONS})")
 _NAME = r"[\u4e00-\u9fffA-Za-z·]{2,12}"

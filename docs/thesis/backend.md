@@ -1,0 +1,92 @@
+# 关系图谱后端与数据设计
+
+[返回方案](README.md) · [开发与验收](evaluation.md)
+
+## 第一版已实现
+
+实现位于 [relationship_graph](../../backend/app/services/relationship_graph/service.py)、[查询层](../../backend/app/services/relationship_graph/queries.py) 和 [WebView 接口](../../backend/app/webview/api/relationship_graph.py)。运行时在现有 [schema.sql](../../backend/app/db/schema.sql) 增建节点、主张、证据、进度和修订五张表，复用已有的联系人、会话和消息。服务可单独运行，不需要画像、LLM 或向量模型。没有应用启动时扫描聊天库的常驻任务。
+
+桥接从当前设置读取账号。成功返回 `{ok: true, data: ...}`，失败返回 `{ok: false, error: ...}`。调用方不可指定其他账号。
+
+| Bridge 方法 | 实际行为 |
+| --- | --- |
+| `build_relationship_graph(conversation_id=None, limit=200)` | 每次最多一批，上限 500 条文本。无会话参数时自动选择有新消息的近期私聊，直到返回 `idle=true`。传会话 ID 时只处理指定会话。`has_more` 仅针对本次会话。返回本人和对方节点 ID、处理量、命中量及消息游标。 |
+| `get_relationship_overview(focus_id, as_of=None, limit=12, offset=0)` | 每对人物一条摘要，区分直接关系、共同事件或组织、普通私聊。单位为秒的时间点用于筛选证据时间和有效期，不提供改绑前的历史版本快照。 |
+| `get_relationship_timeline(left_id, right_id=None, limit=30, before=None)` | 单人查看直接陈述和角色，两人查看直接关系及共同事件或组织的双方角色。用末项的 `[last_seen, claim_id]` 翻页，同一事件的角色可按 `object_id` 分组。 |
+| `get_relationship_evidence(claim_id, limit=20, before_id=None)` | 按消息 ID 倒序返回来源会话、陈述人、时间和当前可见原文。删源或软删除后不再返回相应证据。 |
+| `get_pending_relationships(after_id=0, limit=30)` | 返回待确认的人名及已建图私聊中的同名候选。昵称、备注、显示名等只用于寻找候选。 |
+| `correct_relationship(claim_id, expected_revision, object_id=None, reject=False)` | 不传新目标时确认当前指向，传同类型节点 ID 时改绑，传 `reject=true` 时否认。只修改该条主张，过期版本要求刷新。 |
+
+**抽取边界。** [本地规则](../../backend/app/services/relationship_graph/extract.py) 只识别少量完整短句。例如“咱俩是同事”“我和周宁是同学”“我负责展板改稿”“我加入了晨光工作室”。第三方人名保留待确认节点，无法自动确定的语义不猜。重复的直接关系可追加出处。不同消息提到同名事件不会自动合并。可信抽取器可用服务层 `record` 提交已有消息上的结构化事实，提供相同事件键后才能跨会话共享事件。展板案例目前用这条入口验证，尚未实现任意自然语言的跨会话自动抽取。
+
+**增量与纠错。** 每批在同一短事务内写结果和检查点。新导入的历史消息按入库 ID 补扫，原文修改时撤回相关证据并重置受影响会话的游标。关系摘要从可见证据即时计算。第一版修订记录用于防止重跑覆盖人工更正，未开放撤销、图谱到回复的自动注入、推理依赖和群聊增强。
+
+**验证。** 用 `python -m pytest -q backend/tests/test_relationship_graph.py` 运行[隔离库测试](../../backend/tests/test_relationship_graph.py)。测试包含跨账号拒绝、两人多种关系、有效期、同名改绑、删源、迟到消息、局部重扫、故障回滚和桥接调用。
+
+## 工程边界
+
+首版使用现有 SQLite 和 Python 服务层。首要查询是账号内按人物查邻居、按时间查事件、按来源回查消息。先用索引和有限步数的查询验证成本，避免额外部署图数据库。以下为完整目标设计，当前接口和实际字段以上方实现说明及建表源为准。
+
+| 现有入口 | 拟接入方式 |
+| --- | --- |
+| [schema.sql](../../backend/app/db/schema.sql) 和 [connection.py](../../backend/app/db/connection.py) | 延用唯一建表源和每线程连接。只追加新结构，已有库先在副本上验证，不要求用户清库。 |
+| [微信消息解码](../../backend/app/services/wechat/content_codec.py) | 沿用会话和消息标识。先检查名片、引用、群内提及是否保留结构化目标。只看到占位符或同名文本就跳过确定性关联。 |
+| [任务路由](../../backend/app/services/realtime/task_router.py) | 保留现有五类生成任务。任务决定做什么，行为场景只帮助挑选与这次聊天有关的资料。 |
+| [上下文装配](../../backend/app/services/realtime/rag/context_builder.py) 和 [生成入口](../../backend/app/services/realtime/llm_engine.py) | 图谱查询作为可选资料源。现有记忆块有字符限制，接入时增加总输入预算和去重，避免画像重复拼接。 |
+| [自我画像](../../backend/app/services/realtime/self_profiler.py)、[反馈规则](../../backend/app/services/realtime/feedback_rule_extractor.py) | 复用对单一对象的表达习惯。通用基线取同账号、同类情境、同一时期的其他对象，排除目标本人，记录样本数与差异。 |
+| [历史问答](../../backend/app/services/analysis/history_qa_service.py) | 保留当前会话的默认范围。独立实验中显式启用授权跨会话检索，不静默放宽所有问答。 |
+
+## 数据模型
+
+图谱以真实账号为隔离边界。表内标识可采用整数，所有引用都要校验相同的 `account_wxid`。节点类型使用 `person`、`event`、`organization`。本人也是人物。事件的角色边复用普通关系表，避免多人活动产生两两连线。
+
+| 拟建表 | 核心字段（省略账号和审计字段） | 约束与用途 |
+| --- | --- | --- |
+| `graph_node` | id, kind, display_name, source_key, event_time, state, revision | 同账号同类型的非空稳定来源键唯一。姓名不唯一。事件时间允许未知。 |
+| `graph_mention` | id, message_id, start_offset, end_offset, candidate_id, resolution, method | 包含原文位置、候选和确认或否认状态。同一提及最多有一个有效绑定。没有账号的人可保留独立节点。 |
+| `graph_claim` | id, subject_id, predicate, object_id, speaker_id, kind, valid_from, valid_to, recorded_at, state, visibility, supersedes_id | 一行表示某来源对一段关系的主张。允许同一对端点多种类型、方向、时期及不同陈述者。 |
+| `graph_evidence` | claim_id, message_id, start_offset, end_offset, role, extractor_version | 一项事实对应多条出处。按事实、消息、位置和支持或反驳角色去重。不复制聊天全文。 |
+| `graph_dependency` | derived_id, source_id | 逻辑推导记录每条前提，禁止循环。概率推测不能作为确定性推导的依据。 |
+| `graph_checkpoint` | conversation_id, phase, input_revision, last_message_id, model_version, state, updated_at | 按账号、会话与处理阶段保存进度。提交一批结果时同步推进游标。 |
+| `graph_revision` | id, target_type, target_id, operation, previous_ref, replacement_ref, recorded_at | 记录纠错和撤销。原文删除时清除可复原的内容，仅保留必要的失效标识。 |
+
+首版不单独维护一份“摘要关系真相表”。在查询时聚合有效记录，测量后再决定是否缓存。画像和实验记录先复用既有存储与日志，按需扩展。
+
+### 正确性约束
+
+1. **隔离。** 对节点和关系建立账号与 ID 的组合唯一键，子表使用组合外键。消息通过 `messages.conversation_id → conversations.account_wxid` 校验。入库、读取和原文回查都检查账号、软删除与授权范围。跨账号绑定直接失败。图谱缓存键包含账号、权限、图谱版本及时间范围。
+2. **身份。** 先匹配账号与原始会话，再参考称呼、事件、同时出现的排斥证据。多个候选保留歧义，不能拿昵称强行合并。明确否认的绑定在重跑后仍须生效。独立画像资格由本人或实际联系人身份决定，不能仅凭进入图谱获得。
+3. **时间。** 关系区间采用左闭右开。未知开始和结束分别保留空值，未知不代表永久成立。区分事件时间、发言时间和系统获知时间。后续撤销用新版本覆盖可见性，历史评测使用当时可知的版本快照。
+4. **证据。** 区分事实陈述、逻辑推导、概率推测及当事人意向。陈述者确定不等于陈述内容一定为真。不同观点共存。冲突未解时不选定唯一关系，不将推测直接放进可发送正文。
+5. **去重。** 按账号、端点、关系类型、方向、陈述者和同一事件或有效阶段匹配已有主张。新消息通常只补证据。重跑同一消息不新增节点、事件或关系。消息位置或模型版本变化先比较事实，再替换来源。
+6. **失效。** 更正绑定先把依赖该绑定的事实、派生边与缓存标为不可用，再局部重算。原文删除后撤回对应证据，独立证据仍成立时保留事实。禁止已删除原文通过旧画像、解释缓存或实验日志再次出现。
+
+### 查询与索引
+
+- 关系表分别建立以 `(account_wxid, subject_id, state, valid_from)` 和 `(account_wxid, object_id, state, valid_from)` 开头的索引。按两条索引查入边和出边，再以事实 ID 去重。
+- 总览按账号和无序人物对 `(min(a,b), max(a,b))` 聚合，仅对筛选后仍有效的直接人物关系计算不同类型数。正反向原始记录保留。角色边不计入“+N”。共同事件摘要只在当前焦点的一跳查询中生成，并标记为共同经历。
+- 先缩小到选中人物和查询时间，再取事件。以事件时间和 ID 作为稳定分页键，无明确发生时间的记录单列，禁止编造日期。证据表另外按消息 ID 建反查索引，依赖表按来源 ID 建索引。
+- 事件和组织视为可展开节点。默认只拉一跳，明确询问间接联系时首版最多取两跳，限制每层候选数。不能通过共享群组、组织或一个热门事件展开整个网络。
+
+## 后端契约草案
+
+以下为进程内服务接口，可由现有 WebView 桥接。账号从当前会话上下文取得，外部传入的节点、会话、游标都要再次校验。无需部署新的 HTTP 服务。
+
+| 调用 | 返回的最小内容 |
+| --- | --- |
+| `overview(focus_id, as_of, cursor)` | 图版本、人物摘要、每对一条展示边、主标签、其他类型数、是否有更多。无原文。 |
+| `timeline(left_id, right_id, as_of, cursor)` | 有方向的当前关系、按阶段排列的事件、起止与时间精度、证据数、冲突提示。 |
+| `evidence(claim_id, cursor)` | 授权原文片段、陈述者、消息时间及可定位的会话与消息 ID。只用于本人核对。 |
+| `correct(target, op, expected_revision)` | 校验版本后绑定、拆分、否认或撤销，返回新版本与受影响范围。重复请求幂等，版本冲突先刷新。 |
+| `context_for_reply(conversation_id, task, budget)` | 可发送事实、仅限本地的策略约束、选中来源 ID、过滤原因、是否降级。与用户解释分开。 |
+| `build_status()` | 就绪范围、待处理批次、最近失败与可恢复位置。已有数据可用时继续服务。 |
+
+## 生成与性能
+
+**构建。** 基础身份与结构化证据由本地处理，复杂语义按需调用已配置的模型。仅依赖原始会话、消息和联系人即可启动。优先近期私聊，历史回填低优先级运行。群聊、画像、RAG 或模型不可用时仍可读基础图谱。
+
+**增量。** 以新入库消息 ID 发现新增和迟到消息，结合导入变更、删除事件及分段校验识别历史回填、修改和重导。以内容版本和抽取版本避免重复调用。模型推理在写事务外执行，短事务提交结果与检查点。取消、进程中断或模型切换后从已提交批次恢复。交互请求优先，资源紧张时暂停回填。
+
+**在线。** 先保留用户指令、当前对话和输出空间，再在剩余预算内选择关联事实、对象差异及少量风格信息。先做披露过滤和去重，再按相关性选择整条证据，避免截掉否定词或时间限定。预算不足、超时或建图未完成则回退到现有建议链路。图谱完整性不得成为聊天可用性的前提。
+
+**隐私。** 本地判断可使用受限制事实，例如某人曾私下抱怨另一人。建议只采用中性的沟通策略，不传出抱怨原文或暴露私密来源。远端调用沿用授权与脱敏约束，无法安全转换就排除。仅本人可见的来源回查与可复制回复使用不同字段。不能依赖界面折叠实现保密。

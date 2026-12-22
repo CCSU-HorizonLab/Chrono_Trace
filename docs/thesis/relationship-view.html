@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>关系图谱 · 分层阅读示例</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#faf9f7;color:#1b1924;font:16px/1.6 "Microsoft YaHei UI","PingFang SC",sans-serif}
+main{max-width:1400px;margin:auto;padding:35px 38px 30px}header,footer,.row{display:flex;align-items:center;justify-content:space-between;gap:12px}
+header{margin-bottom:23px}h1,h2,p,h3{margin:0}h1{font-size:30px;letter-spacing:.02em}h2{font-size:20px}h3{font-size:18px}
+small,.hint,footer{color:#645f6f;font-size:14px}.brand{font-size:12px;font-weight:700;color:#5a4bc4;letter-spacing:.15em;margin-bottom:5px}
+.example{background:#f0ede8;border-radius:6px;padding:5px 12px;white-space:nowrap;font-size:14px;color:#5a5566}
+.board{display:grid;grid-template-columns:1.1fr 1fr 1fr;border:1px solid #e6e2db;border-radius:20px;background:white;overflow:hidden;box-shadow:0 6px 20px #30205004}
+section{position:relative;padding:25px 24px 22px;min-width:0}section+section{border-left:1px solid #e9e5df}
+.step{color:#5a4bc4;font:bold 14px/1.4 Arial;letter-spacing:.06em;margin-right:10px}
+.hint{margin:4px 0 22px}.graph{position:relative;aspect-ratio:1/1;max-width:430px;margin:8px auto 15px}
+svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}line{stroke:#ccc7d5;stroke-width:1.7}line.active{stroke:#5a4bc4;stroke-width:3}
+button{font:inherit;color:inherit;cursor:pointer;border:0;background:none;padding:0;text-align:left}button:focus-visible{outline:3px solid #d88028;outline-offset:3px}
+.person,.me{position:absolute;transform:translate(-50%,-50%);width:18%;aspect-ratio:1;display:grid;place-items:center;border-radius:50%;background:#f1efeb;font-weight:600;font-size:clamp(14px,1.25vw,18px);border:2px solid white;box-shadow:0 0 0 1px #e2ded8}
+.me{left:49%;top:51%;background:#272336;color:white;width:19%;box-shadow:none}
+.person:hover{background:#eeebfa}.person[aria-pressed=true]{background:#5a4bc4;color:white;box-shadow:0 0 0 5px #e9e4fc}
+.edge{position:absolute;transform:translate(-50%,-50%);background:white;border:1px solid #e9e5df;color:#6a6475;padding:2px 7px;font-size:13px;line-height:1.6;border-radius:7px;white-space:nowrap;cursor:pointer}.edge:hover{border-color:#5a4bc4}line{cursor:pointer}
+.edge.active{background:#eeebfa;color:#4b3da8;border-color:#d8cff7;font-weight:600}
+.note{color:#5a5566;font-size:14px;line-height:1.75;padding:13px 15px;background:#f7f6f3;border-radius:10px}
+.tag{color:#176d66;background:#e7f4f2;padding:3px 9px;border-radius:6px;display:inline-block;font-size:14px;margin-right:7px}
+#summary{margin-bottom:22px}#summary h3{font-size:23px;margin:0 0 10px}.events{display:grid;gap:6px;position:relative}
+.event{border:1px solid transparent;border-radius:12px;display:grid;grid-template-columns:13px 1fr 12px;gap:9px;align-items:center;padding:13px 12px;width:100%;transition:background .15s}
+.event:hover{background:#f6f4fa}.event[aria-pressed=true]{background:#f5f3fd;border-color:#dcd5f8}
+.event:before{content:"";display:block;width:9px;height:9px;background:#fff;border:2px solid #c6c1d0;border-radius:100%;align-self:start;margin-top:6px}
+.event[aria-pressed=true]:before{background:#5a4bc4;border-color:#5a4bc4}.event[aria-pressed=true] small,.event[aria-pressed=true] b{color:#5141b0}
+.event b,.event span{display:block}.event b{font-size:17px;margin-top:3px}.event em{font-style:normal;font-size:20px;color:#797286}
+.event .desc{font-size:14px;color:#5a5566;margin-top:2px}
+.source{padding:17px 0;border-bottom:1px solid #ece8e2}.source:last-child{border-bottom:0}.source b{font-size:15px}.source small{font-size:13px}
+.bubble{background:#f3f1ed;border-radius:4px 14px 14px 14px;margin:10px 0 0;padding:12px 14px;line-height:1.75}
+.bubble.self{background:#eeebfa;border-radius:14px 4px 14px 14px}.conclusion{margin-top:13px;padding:13px 0 0 15px;border-left:3px solid #2fa39a;color:#2d5451;font-size:15px}
+.conclusion b{display:block;color:#176d66;margin-bottom:4px}.evidence-title{font-size:20px;line-height:1.4}footer{margin-top:20px;align-items:start}
+@media(max-width:1050px){main{padding:22px 18px}.board{grid-template-columns:1fr 1fr}section:last-child{grid-column:1/-1;border-left:0;border-top:1px solid #e9e5df}.graph{max-width:355px}.sources{display:grid;grid-template-columns:1fr 1fr;gap:15px}.source{border:0}}
+@media(max-width:690px){main{padding:18px 11px}h1{font-size:22px}.example{font-size:12px;padding:4px 7px}header{flex-wrap:wrap;margin:0 6px 16px}.board,.sources{display:block}section{padding:19px 16px}section+section{border-left:0;border-top:1px solid #e9e5df}.hint{margin-bottom:10px}.edge{font-size:12px}.person{font-size:14px}footer{display:block;padding:0 5px}footer span{display:block;margin-bottom:5px}.graph{max-width:325px}}
+</style>
+<main>
+<header><div><div class="brand">CHRONO TRACE　 /　 人物关系图谱</div><h1>一条关系线，展开看时间与证据</h1></div><div class="example">交互示例 · 全部为虚构数据</div></header>
+<div class="board">
+<section><h2><span class="step">01</span>人物总览</h2><p class="hint">选人物或关系线，查看两人之间的关系。</p>
+<div class="graph" id="graph"><svg viewBox="0 0 360 360" aria-hidden="true" id="lines"></svg><div class="me">我</div></div>
+<p class="note" id="legend"></p>
+</section>
+<section id="timeline"><h2><span class="step">02</span>关系与时间线</h2><p class="hint">当前身份并列显示，过往变化按时间展开。</p><div id="summary"></div><div class="events" id="events" aria-label="选择关系事件"></div></section>
+<section id="evidence"><h2><span class="step">03</span>原文证据</h2><p class="hint">选一件事，只看与它直接相关的记录。</p><div id="source" aria-live="polite"></div></section>
+</div>
+<footer><span>每对人物只画一条线。线宽不表示亲密程度，消息数量也不决定关系好坏。</span><span>点选人物或时间线可切换示例</span></footer>
+</main>
+<script>
+const people=[
+ {name:'林夏',x:81,y:18,roles:['合作搭档','朋友'],stages:[
+ ['2026 年 10 月','共同负责毕业展','合作开始，朋友关系保留',[
+ ['林夏','10 月 12 日','毕业展咱俩搭档吧，我负责展板，你来做演示？'],['我','10 月 12 日','行，那周五咱们一起过一遍。']],'两人明确约定了分工。合作关系和朋友关系可以同时存在。'],
+ ['2025 年 6 月','一起毕业','同学经历归入历史',[
+ ['林夏','6 月 21 日','毕业照发你啦，四年同班，终于毕业了。'],['我','6 月 21 日','以后也常聚啊，老朋友。']],'同班经历已经结束。毕业本身不能说明朋友关系发生了变化。'],
+ ['2022 年 9 月','成为同班同学','第一次确认共同班级',[
+ ['林夏','9 月 4 日','刚看了名单，咱俩都在二班。'],['我','9 月 4 日','对，我也是二班。']],'这段记录能确认同班，无法确定两人第一次相识的日期。']]},
+ {name:'陈昊',x:17,y:20,roles:['室友'],stages:[
+ ['2026 年 7 月','开始合租','线上消息减少，保留合租背景',[
+ ['陈昊','7 月 2 日','搬到一起之后，下班回家说就行。'],['我','7 月 2 日','好，今天我带钥匙。']],'线上聊天减少可能和线下见面有关。没有足够依据判断关系疏远。'],
+ ['2026 年 5 月','商量合租','意向尚未落实',[
+ ['陈昊','5 月 9 日','七月要不要一起租房？'],['我','5 月 9 日','可以先看看附近的房子。']],'当时只是在商量，不能把合租的开始时间提前到五月。']]},
+ {name:'周宁',x:84,y:81,roles:['同事'],stages:[
+ ['2026 年 8 月','交接展板文件','两段私聊共同确认分工',[
+ ['小林 · 私聊','8 月 3 日','展板源文件我交给周宁了。'],['周宁 · 私聊','8 月 4 日','收到小林的源文件了，展板改稿找我。']],'小林交出文件，周宁确认接手改稿。可以回答谁负责改稿，不能据此推断两人有上下级关系。'],
+ ['2026 年 3 月','加入同一团队','确认工作关系',[
+ ['周宁','3 月 2 日','今天调到你们设计组了。'],['我','3 月 2 日','欢迎新同事，工位就在我旁边。']],'工作关系有明确依据。']]},
+ {name:'许言',x:16,y:82,roles:['朋友'],stages:[
+ ['2026 年 9 月','聊起旧相册','多年朋友，近期联系不多',[
+ ['许言','9 月 6 日','咱们认识十年了，这张老照片还留着呢。'],['我','9 月 6 日','老朋友，这张得洗出来留着。']],'可以确认双方用朋友称呼彼此。近期联系较少不足以判断亲疏变化。']]}
+];
+const el=id=>document.getElementById(id);
+const graph=el('graph'),lines=el('lines');
+people.forEach((p,i)=>{
+ const x=(49+p.x)/2, y=(51+p.y)/2;
+ lines.insertAdjacentHTML('beforeend','<line x1="176.4" y1="183.6" x2="'+(p.x*3.6)+'" y2="'+(p.y*3.6)+'"/>');
+ const person=document.createElement('button');person.type='button';person.className='person';person.textContent=p.name;
+ person.setAttribute('aria-controls','timeline');person.style.left=p.x+'%';person.style.top=p.y+'%';person.onclick=()=>choose(i,true);graph.append(person);
+ const tag=document.createElement('div');tag.className='edge';tag.textContent=p.roles[0]+(p.roles.length>1?' +'+(p.roles.length-1):'');tag.style.left=x+'%';tag.style.top=y+'%';graph.append(tag);tag.onclick=()=>choose(i,true);lines.lastElementChild.onclick=()=>choose(i,true);
+});
+function reveal(id){const elem=el(id);if(elem.getBoundingClientRect().top>window.innerHeight*.65)elem.scrollIntoView({block:'start'})}
+function choose(i,tap){
+ const p=people[i];
+ graph.querySelectorAll('button').forEach((b,j)=>b.setAttribute('aria-pressed',String(j===i)));
+ for(const selector of ['line','.edge'])graph.querySelectorAll(selector).forEach((node,j)=>node.classList.toggle('active',j===i));
+ el('legend').textContent=p.roles.length>1?'“+1” 表示还有一种当前关系。每条线都能展开，历史事件不增加线条。':'当前只显示一种关系。更多时间和原文保留在详情里。';
+ el('summary').innerHTML='<h3>我与'+p.name+'</h3>'+p.roles.map(r=>'<span class="tag">'+r+'</span>').join('');
+ el('events').replaceChildren();
+ p.stages.forEach(([time,title,desc],k)=>{
+  const b=document.createElement('button');b.className='event';b.type='button';b.setAttribute('aria-controls','evidence');
+  b.innerHTML='<span><small>'+time+'</small><b>'+title+'</b><span class="desc">'+desc+'</span></span><em aria-hidden="true">›</em>';
+  b.onclick=()=>detail(p,k,true);el('events').append(b);
+ });
+ detail(p,0,false);if(tap)reveal('timeline');
+}
+function detail(p,k,tap){
+ el('events').querySelectorAll('button').forEach((b,i)=>b.setAttribute('aria-pressed',String(i===k)));
+ const [time,title,,records,result]=p.stages[k];
+ el('source').innerHTML='<h3 class="evidence-title">'+title+'</h3><small>'+time+' · '+records.length+' 条原文</small><div class="sources">'+records.map(([sender,date,msg])=>'<div class="source"><div class="row"><b>'+sender+'</b><small>'+date+'</small></div><p class="bubble '+(sender==='我'?'self':'')+'">'+msg+'</p></div>').join('')+'</div><div class="conclusion"><b>证据能说明什么</b>'+result+'</div>';
+ if(tap)reveal('evidence');
+}
+choose(0,false);
+</script>
+</html>

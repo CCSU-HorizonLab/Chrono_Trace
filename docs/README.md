@@ -8,6 +8,8 @@
 
 ## 当前文档
 
+- [人物关系图谱驱动的聊天辅助应用设计与实现](thesis/README.md)　毕设设计稿、交互示例、数据模型、开发路线与对照实验计划。
+
 - [RAG v4 分阶段改造计划](rag-v4-improvement-plan.md)：产品和工程改造项与口径（P0.3 人工回归集仍在待办，前置是使用数据积累）。
 - [RAG v4 后评估报告](rag-v4-post-evaluation-report.md)：运行数据、已验证结论和未验证风险。
 - [RAG v4 发布摘要](goals/rag-v4-soul-restoration-goal.md)：P0–P3 发布门禁和冻结基线摘要（注意其中 superseded 标记）。

@@ -698,6 +698,7 @@ class LLMSuggestionEngine(SuggestionParsingMixin, LlmClientMixin, SuggestionEngi
                 "graph_kind": manifest["graph_kind"],
                 "graph_claim_ids": ids,
                 "graph_message_ids": manifest["graph_message_ids"],
+                "graph_prefix_ids": manifest.get("graph_prefix_ids") or [],
                 "log_id": context.get("_rag_log_id"),
             }
             if style:
@@ -1652,6 +1653,7 @@ class LLMSuggestionEngine(SuggestionParsingMixin, LlmClientMixin, SuggestionEngi
             "graph_kind": graph_ref.kind if graph_ref else None,
             "graph_claim_ids": list(graph_ref.claim_ids) if graph_ref else [],
             "graph_message_ids": list(graph_ref.message_ids) if graph_ref else [],
+            "graph_prefix_ids": list(graph_ref.prefix_ids) if graph_ref else [],
             "graph_style": style_hint.audit if style_hint else None,
             "policy_ids": (
                 [relationship_policy.get("state_id")]

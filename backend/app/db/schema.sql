@@ -1253,3 +1253,76 @@ CREATE TABLE IF NOT EXISTS graph_revision (
     PRIMARY KEY (account_wxid, claim_id, revision),
     FOREIGN KEY (account_wxid, claim_id) REFERENCES graph_claim(account_wxid,id) ON DELETE CASCADE
 );
+
+-- 分条陈述以说完的那一条为锚点。前半句不可独立佐证，任一来源消失都要撤下这次陈述。
+CREATE TABLE IF NOT EXISTS graph_statement_context (
+    account_wxid TEXT NOT NULL,
+    claim_id INTEGER NOT NULL,
+    message_id INTEGER NOT NULL,
+    prefix_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    PRIMARY KEY (account_wxid,claim_id,message_id),
+    FOREIGN KEY (account_wxid,claim_id,message_id)
+        REFERENCES graph_evidence(account_wxid,claim_id,message_id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_graph_statement_prefix ON graph_statement_context(prefix_id);
+CREATE INDEX IF NOT EXISTS idx_graph_statement_tail ON graph_statement_context(message_id);
+CREATE TRIGGER IF NOT EXISTS graph_context_scope BEFORE INSERT ON graph_statement_context
+WHEN NOT EXISTS (
+    SELECT 1 FROM messages a JOIN messages b ON b.conversation_id=a.conversation_id
+    JOIN conversations c ON c.id=b.conversation_id
+    WHERE a.id=NEW.prefix_id AND b.id=NEW.message_id AND c.account_wxid=NEW.account_wxid
+      AND a.message_type=1 AND b.message_type=1 AND a.is_sender=b.is_sender
+      AND b.timestamp-a.timestamp BETWEEN 1 AND 120
+      AND NOT EXISTS (SELECT 1 FROM messages x WHERE x.conversation_id=b.conversation_id
+          AND x.timestamp BETWEEN a.timestamp AND b.timestamp AND x.id NOT IN (a.id,b.id))
+)
+BEGIN
+    SELECT RAISE(ABORT, 'invalid graph statement context');
+END;
+CREATE TRIGGER IF NOT EXISTS graph_context_remove AFTER DELETE ON graph_statement_context
+BEGIN
+    DELETE FROM graph_evidence WHERE account_wxid=OLD.account_wxid
+        AND claim_id=OLD.claim_id AND message_id=OLD.message_id;
+END;
+
+-- 仅标记规则识别出的后半句，不存原文。历史补导或删除可能改变其前一句，退回该条重核即可。
+CREATE TABLE IF NOT EXISTS graph_phrase_tail (
+    message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+    conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+    message_time INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_graph_phrase_nearby ON graph_phrase_tail(conversation_id,message_time);
+CREATE TRIGGER IF NOT EXISTS graph_phrase_insert AFTER INSERT ON messages
+WHEN EXISTS (SELECT 1 FROM graph_phrase_tail WHERE conversation_id=NEW.conversation_id
+             AND message_time BETWEEN NEW.timestamp AND NEW.timestamp+120)
+BEGIN
+    DELETE FROM graph_statement_context WHERE message_id IN (
+        SELECT message_id FROM graph_phrase_tail WHERE conversation_id=NEW.conversation_id
+          AND message_time BETWEEN NEW.timestamp AND NEW.timestamp+120
+    ) AND (SELECT timestamp FROM messages WHERE id=prefix_id)<=NEW.timestamp;
+    UPDATE graph_checkpoint SET last_message_id=min(last_message_id, (
+        SELECT min(message_id)-1 FROM graph_phrase_tail WHERE conversation_id=NEW.conversation_id
+          AND message_time BETWEEN NEW.timestamp AND NEW.timestamp+120
+    )) WHERE conversation_id=NEW.conversation_id;
+END;
+CREATE TRIGGER IF NOT EXISTS graph_phrase_delete AFTER DELETE ON messages
+WHEN EXISTS (SELECT 1 FROM graph_phrase_tail WHERE conversation_id=OLD.conversation_id
+             AND message_time BETWEEN OLD.timestamp AND OLD.timestamp+120)
+BEGIN
+    UPDATE graph_checkpoint SET last_message_id=min(last_message_id, (
+        SELECT min(message_id)-1 FROM graph_phrase_tail WHERE conversation_id=OLD.conversation_id
+          AND message_time BETWEEN OLD.timestamp AND OLD.timestamp+120
+    )) WHERE conversation_id=OLD.conversation_id;
+END;
+CREATE TRIGGER IF NOT EXISTS graph_phrase_edit
+AFTER UPDATE OF content,conversation_id,is_sender,message_type,timestamp ON messages
+WHEN OLD.content IS NOT NEW.content OR OLD.conversation_id<>NEW.conversation_id
+  OR OLD.is_sender<>NEW.is_sender OR OLD.message_type<>NEW.message_type OR OLD.timestamp<>NEW.timestamp
+BEGIN
+    DELETE FROM graph_phrase_tail WHERE message_id=OLD.id;
+    DELETE FROM graph_statement_context WHERE prefix_id=OLD.id;
+    DELETE FROM graph_statement_context WHERE message_id IN (
+        SELECT message_id FROM graph_phrase_tail WHERE conversation_id=NEW.conversation_id
+          AND message_time BETWEEN NEW.timestamp AND NEW.timestamp+120
+    ) AND (SELECT timestamp FROM messages WHERE id=prefix_id)<=NEW.timestamp;
+END;

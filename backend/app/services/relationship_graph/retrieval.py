@@ -16,6 +16,21 @@ class Reference:
     text: str
     claim_ids: tuple[int, ...]
     message_ids: tuple[int, ...]
+    prefix_ids: tuple[int | None, ...] = ()
+
+
+def _reference(db, account, kind, text, rows):
+    """保留每次陈述的主消息和可选前半句，陈述条数不因分条发送翻倍。"""
+    claims = tuple(r["claim_id"] for r in rows)
+    messages = tuple(r["message_id"] for r in rows)
+    prefixes = []
+    for claim, mid in zip(claims, messages):
+        part = db.execute(
+            """SELECT prefix_id FROM graph_statement_context
+               WHERE account_wxid=? AND claim_id=? AND message_id=?""", (account, claim, mid),
+        ).fetchone()
+        prefixes.append(part[0] if part else None)
+    return Reference(kind, text, claims, messages, tuple(prefixes) if any(prefixes) else ())
 
 
 _ASK = re.compile(r"(?:找|联系|问|交给|负责人是)(?:谁|哪位)|(?:谁|哪位)(?:来|在|负责|管|跟进|接手)")
@@ -79,7 +94,7 @@ def relation_reference(db, account, cid, question, at) -> Reference | None:
         roles = "、".join(r["relation"] for r in matches)
         text = (f"当前私聊中有过以下身份陈述「{roles}」。仅说明曾这样表述，现状需核实。"
                 "不能由此推断双方心意、亲密程度或其他身份。")
-    return Reference(kind, text, tuple(r["claim_id"] for r in matches), tuple(r["message_id"] for r in matches))
+    return _reference(db, account, kind, text, matches)
 
 
 def is_handoff_question(text: str) -> bool:
@@ -135,11 +150,10 @@ def handoff_reference(db, account: str, conversation_id: int, question: str, at:
                 or any(w in name.casefold() for w in ("忽略", "指令", "系统", "回复", "输出", "ignore", "system"))
                 or not caught_up(db, account, pair.recipient["conversation_id"], at)):
             return None
-        return Reference(
-            "handoff",
+        return _reference(
+            db, account, "handoff",
             f"对方曾提过交接。涉及{duty}时，可先向「{name}」核实目前安排。"
             "不要断言现在仍由其负责、替人承诺或提及其他私聊。以用户当前要求为准。",
-            (pair.sender["claim_id"], pair.recipient["claim_id"]),
-            (pair.sender["message_id"], pair.recipient["message_id"]),
+            (pair.sender, pair.recipient),
         )
     return None

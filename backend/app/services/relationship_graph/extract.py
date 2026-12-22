@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 from .identity import normalize_label
 
-VERSION = 4
+VERSION = 5
 _RELATIONS = "朋友|同事|同学|室友|同桌|队友|合伙人|合作搭档|邻居"
 _BOTH = r"(?:咱俩|咱们俩|我俩|我们俩|我和你|你和我)"
 _PAIR = re.compile(rf"{_BOTH}(?:现在)?是({_RELATIONS})")

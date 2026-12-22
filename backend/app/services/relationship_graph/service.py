@@ -9,6 +9,7 @@ from contextlib import closing
 from ...db.connection import get_db, write_transaction
 from ..wechat.contact_filters import is_excluded_contact_username
 from . import extract
+from .fragments import join_fragments
 from .handoff import parse_handoff, save_signal
 from .identity import contact_card
 from .queries import GraphQueries
@@ -77,7 +78,8 @@ class RelationshipGraph(GraphQueries):
                     target, owner if row["is_sender"] else peer, None, None, False)
         return True
 
-    def _write(self, message_id, subject, predicate, target, speaker, start, end, pending, *, transition=False):
+    def _write(self, message_id, subject, predicate, target, speaker, start, end, pending, *,
+               transition=False, prefix_id=None):
         # 原始稳定键不随用户纠错变化。相同来源重跑既不会复活否认项，也不会撤销改绑。
         identity = [subject, predicate, target, speaker, start, end]
         if transition:
@@ -99,6 +101,11 @@ class RelationshipGraph(GraphQueries):
                ON CONFLICT DO NOTHING""",
             (self.account, claim, message_id),
         )
+        if prefix_id is not None:
+            self.db.execute(
+                """INSERT INTO graph_statement_context(account_wxid,claim_id,message_id,prefix_id)
+                   VALUES (?,?,?,?) ON CONFLICT DO NOTHING""", (self.account, claim, message_id, prefix_id),
+            )
         return claim
 
     def record(self, message_id: int, predicate: str, *, subject_id: int | None = None,
@@ -166,7 +173,7 @@ class RelationshipGraph(GraphQueries):
             ).fetchone()
             cursor = checkpoint[0] if checkpoint else 0
             rows = self.db.execute(
-                """SELECT id,is_sender,message_type,
+                """SELECT id,is_sender,message_type,timestamp,
                           substr(content,1,CASE message_type WHEN 42 THEN 16385 ELSE 81 END) AS content
                    FROM messages WHERE conversation_id=? AND id>? AND message_type IN (1,42)
                    ORDER BY id LIMIT ?""",
@@ -182,16 +189,21 @@ class RelationshipGraph(GraphQueries):
                 signal = None if row["is_sender"] else parse_handoff(row["content"])
                 fact = (extract.Statement(signal.role, "event", signal.item)
                         if signal else extract.extract(row["content"]))
+                prefix = None
                 if fact is None:
-                    continue
+                    parts = join_fragments(self.db, conversation_id, row)
+                    if not parts:
+                        continue
+                    prefix, fact, signal = parts
                 speaker, other = (owner, peer) if row["is_sender"] else (peer, owner)
                 # 没有跨消息身份依据时，每次提及独立建节点。重名人物不自动合并。
-                target = (self._node(fact.kind, f"source:{cursor}:{fact.label}", fact.label)
+                source = f"{prefix}+{cursor}" if prefix is not None else str(cursor)
+                target = (self._node(fact.kind, f"source:{source}:{fact.label}", fact.label)
                           if fact.label else other)
                 predicate = "结束" + fact.predicate if fact.change == "end" else fact.predicate
                 claim = self._write(cursor, speaker, predicate, target, speaker, None, None,
                                     pending=fact.kind == "person" and bool(fact.label),
-                                    transition=fact.change in ("start", "end"))
+                                    transition=fact.change in ("start", "end"), prefix_id=prefix)
                 if fact.change:
                     self.db.execute(
                         """INSERT INTO graph_relation_signal(account_wxid,claim_id,message_id,relation,action)

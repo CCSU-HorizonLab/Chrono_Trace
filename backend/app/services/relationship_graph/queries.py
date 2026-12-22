@@ -268,15 +268,27 @@ class GraphQueries:
 
     def evidence(self, claim_id: int, limit: int = 20, before_id: int | None = None,
                  message_id: int | None = None, as_of: int | None = None) -> list[dict]:
-        return [dict(row) for row in self.db.execute(
+        rows = self.db.execute(
             """SELECT e.message_id,e.conversation_id,e.message_time,e.speaker_id,
-                      CASE WHEN m.message_type=42 THEN '[名片]' ELSE m.content END AS content
+                      CASE WHEN m.message_type=42 THEN '[名片]' ELSE m.content END AS content,
+                      a.id AS prefix_id,a.timestamp AS prefix_time,a.content AS prefix_content
                FROM graph_visible_evidence e JOIN messages m ON m.id=e.message_id
+               LEFT JOIN graph_statement_context f ON f.account_wxid=e.account_wxid
+                    AND f.claim_id=e.claim_id AND f.message_id=e.message_id
+               LEFT JOIN messages a ON a.id=f.prefix_id AND a.conversation_id=e.conversation_id
                WHERE e.account_wxid=? AND e.claim_id=? AND (? IS NULL OR e.message_id<?)
                  AND (? IS NULL OR e.message_id=?) AND e.message_time<=?
                ORDER BY e.message_id DESC LIMIT ?""",
             (self.account, claim_id, before_id, before_id, message_id, message_id, self._time(as_of), self._limit(limit)),
-        )]
+        )
+        items = []
+        for row in rows:
+            item = {k: row[k] for k in ("message_id", "conversation_id", "message_time", "speaker_id", "content")}
+            if row["prefix_id"] is not None:
+                item["prefix"] = {"message_id": row["prefix_id"], "message_time": row["prefix_time"],
+                                  "content": row["prefix_content"]}
+            items.append(item)
+        return items
 
     @_read_snapshot
     def handoff_people(self, after_id: int = 0, limit: int = 30, claim_id: int | None = None) -> list[dict]:

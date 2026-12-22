@@ -84,6 +84,29 @@ def test_prompt_reconciles_no_hit_then_revokes_without_cache(case):
     assert case.engine._build_rag_context_summary(case.context)["state"] == "no_hit"
 
 
+def test_split_receipt_shows_its_prefix_in_local_audit_only(db, case):
+    db.execute("DELETE FROM messages WHERE id=?", (case.ids[1],))
+    head = say(db, case.b, "收到小林的源文件了。", case.at - 90)
+    tail = say(db, case.b, "展板改稿找我", case.at - 80)
+    case.graph.build_batch(case.b)
+    text = prompt(case)
+    assert "「周宁」" in text and "收到小林" not in text and "展板改稿找我" not in text
+    summary = case.engine._build_rag_context_summary(case.context)
+    assert summary["graph_prefix_ids"] == [None, head]
+    assert summary["graph_message_ids"] == [case.ids[0], tail]
+    store = RagStore(db)
+    log = store.insert_retrieval_log(account_wxid="a", conversation_id=case.a)
+    case.context["_rag_log_id"] = log
+    case.engine._persist_sent_manifest(case.context)
+    row = db.execute("SELECT sent_manifest_json,final_prompt_snapshot FROM rag_retrieval_logs WHERE id=?", (log,)).fetchone()
+    assert json.loads(row[0])["graph_prefix_ids"] == [None, head] and row[1] is None
+    say(db, case.b, "另一件事", case.at - 85, True)
+    assert "周宁" not in prompt(case)
+    assert not case.context["_rag_sent_manifest"]["graph_prefix_ids"]
+    case.graph.build_batch(case.b)
+    assert "周宁" not in prompt(case)
+
+
 @pytest.mark.parametrize("model,settings,ctx", [
     (None, {}, {}), ({"provider": "local"}, {}, {}),
     ({"api_base_url": "https://example.invalid/v1"}, {"rag_remote_context_redaction": False}, {}),

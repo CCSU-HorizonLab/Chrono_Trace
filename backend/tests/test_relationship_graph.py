@@ -378,6 +378,41 @@ def test_dense_handoff_history_uses_bounded_projection(db):
         db.set_progress_handler(None, 0)
 
 
+def test_pair_timeline_checks_independent_events_once_and_keeps_shared_roles(db):
+    """同名但不同来源的独立事件很多时，不能为每条事件重新扫描另一人的全部证据。"""
+    graph = RelationshipGraph("a")
+    left, right = chat(db, "lin", "林夏"), chat(db, "ning", "周宁")
+    people = []
+    for cid in (left, right):
+        for i in range(400):
+            say(db, cid, f"我负责第{i}场展板改稿", i + 10)
+        batch = graph.build_batch(cid, 500)
+        assert batch["matched"] == 400
+        people.append(batch["peer_id"])
+    shared = {"kind": "event", "key": "meeting-1", "name": "联合展览"}
+    first = graph.record(say(db, left, "筹备", 500), "筹备", **shared)
+    second = graph.record(say(db, right, "主持", 501), "主持", **shared)
+    graph.record(say(db, left, "补充筹备记录", 502), "筹备", **shared)
+    outsider = chat(db, "other", "旁人")
+    graph.record(say(db, outsider, "签到", 503), "签到", **shared)
+    remaining = 1500
+
+    def progress():
+        nonlocal remaining
+        remaining -= 1
+        return remaining < 0
+
+    db.set_progress_handler(progress, 1000)
+    try:
+        assert not graph.timeline(*people, as_of=500)
+        rows = graph.timeline(*people)
+        assert [(r["claim_id"], r["evidence_count"]) for r in rows] == [(first, 2), (second, 1)]
+        next_cursor = [rows[0]["last_seen"], first]
+        assert graph.timeline(*reversed(people), before=next_cursor) == rows[1:]
+    finally:
+        db.set_progress_handler(None, 0)
+
+
 def test_idle_checks_and_small_backfill_seek_directly_to_each_cursor(db):
     """未 ANALYZE 的分组导入库也只能按每个会话的游标查找，避免每轮扫描其他人的历史。"""
     from app.services.relationship_graph.extract import VERSION

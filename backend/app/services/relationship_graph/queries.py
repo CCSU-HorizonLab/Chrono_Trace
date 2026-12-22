@@ -210,8 +210,14 @@ class GraphQueries:
         ts, key = before or (2**63 - 1, 2**63 - 1)
         when = self._time(as_of)
         projection, extra = self._event_projection(left_id, when)
+        # 两人各有上千件独立事件时，逐条回查另一方会反复扫描。先一次性求出共同事件集合。
         return [dict(row) for row in self.db.execute(
-            f"""WITH {projection}
+            f"""WITH {projection}, shared AS (
+                   SELECT shared_id FROM projected
+                   WHERE :right IS NOT NULL AND account_wxid=:account AND state='active'
+                     AND message_time<=:at AND object_kind<>'person' AND subject_id IN (:left,:right)
+                   GROUP BY shared_id HAVING min(subject_id)<>max(subject_id)
+               )
                SELECT claim_id,subject_id,subject_name,predicate,shared_id AS object_id,object_name,object_kind,
                       speaker_id,valid_from,valid_to,revision,COUNT(*) AS evidence_count,
                       min(message_time) AS first_seen,max(message_time) AS last_seen
@@ -220,10 +226,7 @@ class GraphQueries:
                AND ((:right IS NULL AND (subject_id=:left OR object_id=:left))
                  OR (subject_id=:left AND object_id=:right) OR (subject_id=:right AND object_id=:left)
                  OR (object_kind<>'person' AND subject_id IN (:left,:right) AND :right IS NOT NULL
-                     AND EXISTS (SELECT 1 FROM projected other
-                         WHERE other.account_wxid=:account AND other.state='active' AND other.message_time<=:at
-                         AND other.shared_id=g.shared_id AND other.subject_id IN (:left,:right)
-                         AND other.subject_id<>g.subject_id)))
+                     AND shared_id IN (SELECT shared_id FROM shared)))
                GROUP BY claim_id HAVING (max(message_time),claim_id)<(:ts,:key)
                ORDER BY last_seen DESC,claim_id DESC LIMIT :count""",
             {**extra, "account": self.account, "left": left_id, "right": right_id,

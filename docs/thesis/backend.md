@@ -11,7 +11,8 @@
 | Bridge 方法 | 实际行为 |
 | --- | --- |
 | `build_relationship_graph(conversation_id=None, limit=200)` | 每次最多一批，上限 500 条文本或名片。无会话参数时自动选择有新消息的近期私聊，直到返回 `idle=true`。传会话 ID 时只处理指定会话。`has_more` 仅针对本次会话。返回本人和对方节点 ID、处理量、命中量及消息游标。 |
-| `get_relationship_overview(focus_id, as_of=None, limit=12, offset=0)` | 每对人物一条摘要，区分直接关系、共同事件或组织、普通私聊。单位为秒的时间点用于筛选证据时间和有效期，不提供改绑前的历史版本快照。 |
+| `get_relationship_overview(focus_id=None, as_of=None, limit=12, offset=0)` | 省略焦点时以本人为中心，尚未建图返回空列表和空焦点。每对人物一条摘要，区分直接关系、共同事件或组织、普通私聊。秒级时间点用于筛选证据时间和有效期，不提供改绑前的历史版本快照。 |
+| `get_relationship_people(query="", after_id=0, limit=30, as_of=None)` | 按人物 ID 顺序检索，返回 `people` 和 `next_after_id`。可搜显示名、昵称、备注和联系人别名，保留全部同名人物。无搜索词时浏览列表，每页最多 100 人。 |
 | `get_relationship_timeline(left_id, right_id=None, limit=30, before=None, as_of=None)` | 单人查看直接陈述和角色，两人查看直接关系及共同事件或组织的双方角色。用末项的 `[last_seen, claim_id]` 翻页，同一事件的角色可按 `object_id` 分组。可指定消息截止时间。 |
 | `get_relationship_periods(conversation_id, as_of=None, limit=30, before=None)` | 查看双方直接陈述的关系阶段。返回 `periods` 和 `next_before`，后者原样用于下页。 |
 | `get_relationship_behavior(conversation_id, scene="general", as_of=None)` | 按需查看本人在当前私聊中的首句回复、同场景其他对象基线、当前差异和前期变化。 |
@@ -23,6 +24,8 @@
 | `correct_relationship(claim_id, expected_revision, object_id=None, reject=False)` | 不传新目标时确认当前指向，传同类型节点 ID 时改绑，传 `reject=true` 时否认。只修改该条主张，过期版本要求刷新。 |
 | `get_relationship_build_status()` | 返回后台状态、当前账号本次运行处理量、命中量、排队会话数和失败会话数。 |
 | `set_relationship_build_paused(paused)` | 暂停或恢复当前账号的后台任务。暂停在当批结束后生效，切号或下次启动以新会话继续。 |
+
+**首次打开。** 直接调用 `get_relationship_overview()`，无须先调用构建接口。总览邻居和[人物检索](../../backend/tests/test_relationship_people.py)共用 `node_id`、`display_name`、`identity_kind`、`conversation_id` 和 `can_analyze`。用节点 ID 切换焦点，用私聊 ID 查阶段和行为。本人 `self` 和截止时点有私聊记录的 `private` 才有独立分析入口，是否有足够文本仍需看具体分析结果。名片 `card` 和确认过的提及 `mention` 可展开关联线索。没有私聊记录且失去所有可见出处的人物不再列出。待确认的人名走单独的待办接口。搜索和总览使用当前显示名，历史筛选不会还原旧昵称。
 
 **后台调度。** 主窗口启动后才创建[单个后台线程](../../backend/app/services/relationship_graph/worker.py)。每轮按最近更新排序，每个私聊处理一批后排到队尾。默认每批 200 条，批间让出 40 毫秒。导入完成会唤醒任务。空闲时每 5 秒检查 SQLite 连接数据版本，仅在其他连接提交后核对进度。后台连接遇写锁等待 200 毫秒后退让，后续重试。退出、暂停和切号不丢已提交的检查点。仅调用服务或构造 Bridge 不会自动开线程。测试见[后台调度回归](../../backend/tests/test_relationship_worker.py)。
 

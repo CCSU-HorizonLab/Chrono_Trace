@@ -59,7 +59,11 @@ class RelationshipGraphApiMixin:
             return self._graph_call(RelationshipGraph.build_next, limit)
         return self._graph_call(RelationshipGraph.build_batch, conversation_id, limit)
 
-    def get_relationship_overview(self, focus_id: int, as_of: int | None = None,
+    def get_relationship_people(self, query: str = "", after_id: int = 0, limit: int = 30,
+                                as_of: int | None = None):
+        return self._graph_call(RelationshipGraph.people, query, after_id, limit, as_of)
+
+    def get_relationship_overview(self, focus_id: int | None = None, as_of: int | None = None,
                                   limit: int = 12, offset: int = 0):
         return self._graph_call(RelationshipGraph.overview, focus_id, as_of, limit, offset)
 

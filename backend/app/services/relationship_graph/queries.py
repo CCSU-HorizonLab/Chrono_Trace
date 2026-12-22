@@ -6,10 +6,31 @@ import json
 import sqlite3
 import time
 
-from .handoff import matched_handoffs
 from .behavior import compare_behavior, example
-from .identity import AliasDirectory
+from .handoff import matched_handoffs
+from .identity import AliasDirectory, normalize_label
 from .periods import relationship_periods
+
+
+_PERSON_FIELDS = """
+    n.id AS node_id,coalesce(nullif(trim(c.display_name),''),n.display_name) AS display_name,
+    n.source_key,n.conversation_id,
+    EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id=n.conversation_id
+            AND m.timestamp<=:at) AS has_chat
+"""
+
+
+def _person(row):
+    # 只有本人或有私聊记录的人能进入独立分析。账号键和用于搜索的别名不返回前端。
+    if row["source_key"] == "self":
+        kind = "self"
+    elif row["conversation_id"] is not None:
+        kind = "private"
+    else:
+        kind = "card" if row["source_key"].startswith("wx:") else "mention"
+    return {"node_id": row["node_id"], "display_name": row["display_name"],
+            "identity_kind": kind, "conversation_id": row["conversation_id"],
+            "can_analyze": kind == "self" or bool(row["has_chat"])}
 
 
 class GraphQueries:
@@ -22,7 +43,17 @@ class GraphQueries:
             raise ValueError(f"每批数量应在 1 到 {maximum} 之间")
         return value
 
+    @staticmethod
+    def _time(as_of):
+        if as_of is None:
+            return int(time.time())
+        if type(as_of) is not int or not 0 <= as_of < 2**63 - 1:
+            raise ValueError("截止时间无效")
+        return as_of
+
     def _visible_node(self, node_id, kind=None):
+        if type(node_id) is not int or not 0 < node_id < 2**63:
+            raise ValueError("节点编号无效")
         row = self.db.execute(
             "SELECT * FROM graph_visible_node WHERE account_wxid=? AND id=?",
             (self.account, node_id),
@@ -30,6 +61,45 @@ class GraphQueries:
         if not row or (kind and row["kind"] != kind):
             raise ValueError("节点不存在、类型不匹配或当前不可见")
         return row
+
+    def people(self, query: str = "", after_id: int = 0, limit: int = 30, as_of: int | None = None) -> dict:
+        """按节点 ID 逐页返回有来源的人物。只待确认的提及留在待确认列表。"""
+        if not isinstance(query, str) or len(query) > 100:
+            raise ValueError("搜索词应为不超过 100 字的文本")
+        if type(after_id) is not int or not 0 <= after_id < 2**63:
+            raise ValueError("人物列表游标无效")
+        self._limit(limit)
+        needle = normalize_label(query)
+        # 先按主语、宾语索引取主张，再核对可见性。直接关联视图会为每个提及重扫全账号证据。
+        rows = self.db.execute(
+            f"""SELECT {_PERSON_FIELDS},c.nickname,c.remark,p.alias,
+                       p.nickname AS contact_nickname,p.remark AS contact_remark
+                FROM graph_visible_node n
+                LEFT JOIN conversations c ON c.id=n.conversation_id AND c.account_wxid=n.account_wxid
+                LEFT JOIN contacts p ON p.account_wxid=c.account_wxid AND p.username=c.username
+                    AND p.is_deleted=0 AND p.contact_type IN ('friend','stranger')
+                WHERE n.account_wxid=:account AND n.kind='person' AND n.id>:after
+                  AND (n.source_key='self' OR has_chat
+                    OR EXISTS (SELECT 1 FROM (
+                                  SELECT id FROM graph_claim WHERE account_wxid=:account
+                                    AND subject_id=n.id AND state='active'
+                                  UNION ALL
+                                  SELECT id FROM graph_claim WHERE account_wxid=:account
+                                    AND object_id=n.id AND state='active'
+                               ) g WHERE EXISTS (SELECT 1 FROM graph_visible_evidence e
+                                  WHERE e.account_wxid=:account AND e.claim_id=g.id AND e.message_time<=:at)))
+                ORDER BY n.id""",
+            {"account": self.account, "after": after_id, "at": self._time(as_of)},
+        )
+        page = []
+        labels = ("display_name", "nickname", "remark", "alias", "contact_nickname", "contact_remark")
+        for row in rows:
+            if needle and not any(needle in normalize_label(row[k]) for k in labels if isinstance(row[k], str)):
+                continue
+            if len(page) == limit:
+                return {"people": page, "next_after_id": page[-1]["node_id"]}
+            page.append(_person(row))
+        return {"people": page, "next_after_id": None}
 
     def _event_projection(self, focus: int, at: int, *, overview=False):
         # 投影只改事件 ID，原始两条陈述、各自的证据和纠错版本仍独立保存。
@@ -50,14 +120,25 @@ class GraphQueries:
             )
         """, {"mapping": json.dumps(mapping)}
 
-    def overview(self, focus_id: int, as_of: int | None = None, limit: int = 12, offset: int = 0) -> dict:
+    def overview(self, focus_id: int | None = None, as_of: int | None = None,
+                 limit: int = 12, offset: int = 0) -> dict:
         """只展开焦点的一跳及共同事件，不对多人活动做全图两两投影。"""
-        focus = self._visible_node(focus_id, "person")
-        if type(offset) is not int or offset < 0:
+        if type(offset) is not int or not 0 <= offset < 2**63:
             raise ValueError("分页位置无效")
-        when = int(time.time()) if as_of is None else as_of
+        when = self._time(as_of)
+        self._limit(limit)
+        if focus_id is None:
+            focus = self.db.execute(
+                """SELECT id,source_key FROM graph_visible_node
+                   WHERE account_wxid=? AND kind='person' AND source_key='self'""", (self.account,),
+            ).fetchone()
+            if not focus:
+                return {"focus_id": None, "edges": [], "next_offset": None}
+            focus_id = focus["id"]
+        else:
+            focus = self._visible_node(focus_id, "person")
         args = {"account": self.account, "focus": focus_id, "at": when,
-                "count": self._limit(limit) + 1, "offset": offset}
+                "count": limit + 1, "offset": offset}
         # 私聊本身只是导航项，不构成朋友关系，不计入额外关系数。
         projection, extra = self._event_projection(focus_id, when, overview=True)
         rows = self.db.execute(
@@ -102,13 +183,16 @@ class GraphQueries:
                  SELECT *, row_number() OVER (PARTITION BY peer ORDER BY priority DESC,latest DESC,label) AS pos,
                         sum(priority=2) OVER (PARTITION BY peer) AS kinds FROM labels
                )
-               SELECT r.peer AS node_id,n.display_name,r.label,max(0,r.kinds-1) AS additional_types,
+               SELECT {_PERSON_FIELDS},r.label,max(0,r.kinds-1) AS additional_types,
                       CASE r.priority WHEN 2 THEN 'direct' WHEN 1 THEN 'shared' ELSE 'conversation' END AS basis
                FROM ranked r JOIN graph_visible_node n ON n.id=r.peer AND n.account_wxid=:account
+               LEFT JOIN conversations c ON c.id=n.conversation_id AND c.account_wxid=n.account_wxid
                WHERE pos=1 ORDER BY r.priority DESC,r.latest DESC,r.peer LIMIT :count OFFSET :offset""",
             {**args, **extra, "self": focus["source_key"] == "self"},
         ).fetchall()
-        return {"focus_id": focus_id, "edges": [dict(r) for r in rows[:limit]],
+        edges = [{**_person(r), "label": r["label"], "additional_types": r["additional_types"],
+                  "basis": r["basis"]} for r in rows[:limit]]
+        return {"focus_id": focus_id, "edges": edges,
                 "next_offset": offset + limit if len(rows) > limit else None}
 
     def timeline(self, left_id: int, right_id: int | None = None, limit: int = 30,
@@ -123,7 +207,7 @@ class GraphQueries:
                                    or any(type(i) is not int for i in before)):
             raise ValueError("时间线游标无效")
         ts, key = before or (2**63 - 1, 2**63 - 1)
-        when = int(time.time()) if as_of is None else as_of
+        when = self._time(as_of)
         projection, extra = self._event_projection(left_id, when)
         return [dict(row) for row in self.db.execute(
             f"""WITH {projection}
@@ -147,14 +231,13 @@ class GraphQueries:
 
     def periods(self, conversation_id: int, as_of: int | None = None,
                 limit: int = 30, before: list | None = None) -> dict:
-        return relationship_periods(self.db, self.account, conversation_id,
-                                    int(time.time()) if as_of is None else as_of, self._limit(limit), before)
+        return relationship_periods(self.db, self.account, conversation_id, self._time(as_of),
+                                    self._limit(limit), before)
 
     def behavior(self, conversation_id: int, scene: str = "general", as_of: int | None = None) -> dict:
         self.db.execute("SAVEPOINT graph_behavior")
         try:
-            return compare_behavior(self.db, self.account, conversation_id, scene,
-                                    int(time.time()) if as_of is None else as_of)
+            return compare_behavior(self.db, self.account, conversation_id, scene, self._time(as_of))
         finally:
             self.db.execute("RELEASE graph_behavior")
 

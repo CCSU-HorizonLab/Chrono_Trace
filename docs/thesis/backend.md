@@ -18,7 +18,7 @@
 | `get_relationship_behavior(conversation_id, scene="general", as_of=None)` | 按需查看本人在当前私聊中的首句回复、同场景其他对象基线、当前差异和前期变化。 |
 | `get_relationship_behavior_example(conversation_id, incoming_id, message_id)` | 用样例中的一对 ID 回查当前私聊。删除、隐藏或不再相邻时不返回旧样例。 |
 | `get_relationship_feedback(conversation_id, as_of=None, limit=100)` | 按实际送入提示的资料，分别汇总当前私聊中已展示话术的反馈。默认核对最近 100 条，最多 500 条。 |
-| `get_relationship_evidence(claim_id, limit=20, before_id=None, message_id=None)` | 按消息 ID 倒序返回来源会话、陈述人、时间和当前可见原文。可用阶段中的消息 ID 精确回查。删源或软删除后不再返回相应证据。 |
+| `get_relationship_evidence(claim_id, limit=20, before_id=None, message_id=None, as_of=None)` | 按消息 ID 倒序返回来源会话、陈述人、时间和当前可见原文。可用阶段中的消息 ID 精确回查。查看历史时沿用时间线的截止时间，包括翻页和精确查询。删源或软删除后不再返回相应证据。 |
 | `get_pending_relationships(after_id=0, limit=30)` | 返回待确认的人名及已建图私聊中的同名候选。昵称、备注、显示名等只用于寻找候选。 |
 | `get_relationship_handoff_people(after_id=0, limit=30, claim_id=None)` | 默认返回重名或已失效的交接指代。传主张 ID 可复查单项。候选带私聊 ID，便于同名时打开会话核对。 |
 | `resolve_relationship_handoff(claim_id, expected_revision, person_id=None)` | 仅确认本条交接中的人名。传上次读取的 `binding_revision`，首次为 0。省略人物 ID 撤销选择，恢复自动匹配。 |
@@ -42,7 +42,7 @@
 
 **同名交接。** 交接中的人名和事件节点分开纠正。`graph_handoff_resolution` 对单条来源保留版本，只接受当前账号、同一称呼匹配的可见私聊人物。选择后仍需对方提供相互指认且时间、资料相符的回执。选错人不会凭空建立共同事件。所选私聊隐藏或删除后暂停匹配，须重新核对或显式恢复自动匹配。修改或删除交接原文时撤销相应绑定记录。版本号独立于主张修订号。
 
-**增量与纠错。** 每批在同一短事务内写结果和检查点。新导入的历史消息按入库 ID 补扫，原文修改时撤回相关证据并重置受影响会话的游标。关系摘要从可见证据即时计算。第一版修订记录用于防止重跑覆盖人工更正，未开放撤销、通用推理依赖和群聊增强。
+**增量与纠错。** 每批在同一短事务内写结果和检查点。新导入的历史消息按入库 ID 补扫，原文修改时撤回相关证据并重置受影响会话的游标。一次查询内的身份、交接配对和证据共用 SQLite 读快照。查询过程中其他连接提交的变化在下次读取时生效。不同页面之间不锁定快照。第一版修订记录用于防止重跑覆盖人工更正，未开放通用撤销、通用推理依赖和群聊增强。
 
 **回复建议。** [建议入口](../../backend/app/services/realtime/relationship_context.py) 优先读取本次手动问题。没有具体要求或只问“怎么回”时，才读取净化后最后一句对方消息。[交接检索](../../backend/app/services/relationship_graph/retrieval.py) 只对当前交出人会话中明确询问相同资料和分工的问题生效。例如“展板标题错了，找谁改？”可提示先向周宁核实安排。姓名取自当前对方提过的称呼，另一段私聊只核对职责。只收件、职责不同、同名、重复交接、相关私聊未扫完、来源撤销或交出时间超过 90 天时不推荐人选。90 天是可复测的工程初值，不改变历史记录。
 

@@ -63,6 +63,27 @@ def test_late_closure_splits_repeated_claim_and_deletion_rejoins(db):
     assert not db.execute("PRAGMA foreign_key_check").fetchall()
 
 
+def test_evidence_keeps_timeline_cutoff_through_pagination_and_late_import(db):
+    bridge = Bridge.__new__(Bridge)
+    bridge._get_active_wechat_account_wxid = lambda: "a"
+    cid = chat(db, "lin", "林夏")
+    first = say(db, cid, "我俩是同学", 10)
+    future = say(db, cid, "咱俩是同学", 40)
+    late = say(db, cid, "我们俩是同学", 20)
+    peer = bridge.build_relationship_graph(cid)["data"]["peer_id"]
+    entry, = bridge.get_relationship_timeline(peer, as_of=20)["data"]
+    assert entry["evidence_count"] == 2
+    key = entry["claim_id"]
+    read = bridge.get_relationship_evidence
+    page, = read(key, limit=1, as_of=20)["data"]
+    assert page["message_id"] == late
+    last, = read(key, before_id=late, as_of=20)["data"]
+    assert last["message_id"] == first
+    assert not read(key, message_id=future, as_of=20)["data"]
+    assert read(key, message_id=future, as_of=40)["data"][0]["message_id"] == future
+    assert not read(key, as_of="20")["ok"]
+
+
 def test_closure_rejection_replay_and_edit(db):
     g = RelationshipGraph("a")
     c = chat(db, "one", "林同学")

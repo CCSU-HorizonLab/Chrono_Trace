@@ -9,7 +9,7 @@ from contextlib import closing
 from ...db.connection import get_db, write_transaction
 from ..wechat.contact_filters import is_excluded_contact_username
 from . import extract
-from .handoff import handoff_people, parse_handoff, save_signal
+from .handoff import parse_handoff, save_signal
 from .identity import contact_card
 from .queries import GraphQueries
 
@@ -246,9 +246,6 @@ class RelationshipGraph(GraphQueries):
                    WHERE account_wxid=? AND id=?""", (target, state, self.account, claim_id),
             )
             return {"claim_id": claim_id, "revision": expected_revision + 1, "state": state}
-
-    def handoff_people(self, after_id: int = 0, limit: int = 30, claim_id: int | None = None) -> list[dict]:
-        return handoff_people(self.db, self.account, after_id=after_id, limit=self._limit(limit), claim_id=claim_id)
 
     def resolve_handoff(self, claim_id: int, expected_revision: int, person_id: int | None = None) -> dict:
         """只确认这一条交接中提及的对象。传空表示撤销人工绑定，恢复自动判断。"""

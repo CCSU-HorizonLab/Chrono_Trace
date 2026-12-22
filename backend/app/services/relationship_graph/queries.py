@@ -5,10 +5,11 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
+from functools import wraps
 
 from .behavior import compare_behavior, example
 from .feedback import feedback_summary
-from .handoff import matched_handoffs
+from .handoff import handoff_people, matched_handoffs
 from .identity import AliasDirectory, normalize_label
 from .periods import relationship_periods
 
@@ -19,6 +20,18 @@ _PERSON_FIELDS = """
     EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id=n.conversation_id
             AND m.timestamp<=:at) AS has_chat
 """
+
+
+def _read_snapshot(operation):
+    """同一次查询中的身份、配对和证据共用读快照。嵌套时保留调用方事务。"""
+    @wraps(operation)
+    def read(self, *args, **kwargs):
+        self.db.execute("SAVEPOINT graph_read")
+        try:
+            return operation(self, *args, **kwargs)
+        finally:
+            self.db.execute("RELEASE graph_read")
+    return read
 
 
 def _person(row):
@@ -121,6 +134,7 @@ class GraphQueries:
             )
         """, {"mapping": json.dumps(mapping)}
 
+    @_read_snapshot
     def overview(self, focus_id: int | None = None, as_of: int | None = None,
                  limit: int = 12, offset: int = 0) -> dict:
         """只展开焦点的一跳及共同事件，不对多人活动做全图两两投影。"""
@@ -196,6 +210,7 @@ class GraphQueries:
         return {"focus_id": focus_id, "edges": edges,
                 "next_offset": offset + limit if len(rows) > limit else None}
 
+    @_read_snapshot
     def timeline(self, left_id: int, right_id: int | None = None, limit: int = 30,
                  before: tuple[int, int] | None = None, as_of: int | None = None) -> list[dict]:
         """按最后一条可见证据排序，保留实际有效期。双人查询同时返回共同事件双方的角色。"""
@@ -233,36 +248,41 @@ class GraphQueries:
              "ts": ts, "key": key, "at": when, "count": self._limit(limit)},
         )]
 
+    @_read_snapshot
     def periods(self, conversation_id: int, as_of: int | None = None,
                 limit: int = 30, before: list | None = None) -> dict:
         return relationship_periods(self.db, self.account, conversation_id, self._time(as_of),
                                     self._limit(limit), before)
 
+    @_read_snapshot
     def behavior(self, conversation_id: int, scene: str = "general", as_of: int | None = None) -> dict:
-        self.db.execute("SAVEPOINT graph_behavior")
-        try:
-            return compare_behavior(self.db, self.account, conversation_id, scene, self._time(as_of))
-        finally:
-            self.db.execute("RELEASE graph_behavior")
+        return compare_behavior(self.db, self.account, conversation_id, scene, self._time(as_of))
 
+    @_read_snapshot
     def behavior_example(self, conversation_id: int, incoming_id: int, message_id: int) -> dict | None:
         return example(self.db, self.account, conversation_id, incoming_id, message_id)
 
+    @_read_snapshot
     def feedback(self, conversation_id: int, as_of: int | None = None, limit: int = 100) -> dict:
         return feedback_summary(self.db, self.account, conversation_id, self._time(as_of), self._limit(limit, 500))
 
     def evidence(self, claim_id: int, limit: int = 20, before_id: int | None = None,
-                 message_id: int | None = None) -> list[dict]:
+                 message_id: int | None = None, as_of: int | None = None) -> list[dict]:
         return [dict(row) for row in self.db.execute(
             """SELECT e.message_id,e.conversation_id,e.message_time,e.speaker_id,
                       CASE WHEN m.message_type=42 THEN '[名片]' ELSE m.content END AS content
                FROM graph_visible_evidence e JOIN messages m ON m.id=e.message_id
                WHERE e.account_wxid=? AND e.claim_id=? AND (? IS NULL OR e.message_id<?)
-                 AND (? IS NULL OR e.message_id=?)
+                 AND (? IS NULL OR e.message_id=?) AND e.message_time<=?
                ORDER BY e.message_id DESC LIMIT ?""",
-            (self.account, claim_id, before_id, before_id, message_id, message_id, self._limit(limit)),
+            (self.account, claim_id, before_id, before_id, message_id, message_id, self._time(as_of), self._limit(limit)),
         )]
 
+    @_read_snapshot
+    def handoff_people(self, after_id: int = 0, limit: int = 30, claim_id: int | None = None) -> list[dict]:
+        return handoff_people(self.db, self.account, after_id=after_id, limit=self._limit(limit), claim_id=claim_id)
+
+    @_read_snapshot
     def pending(self, after_id: int = 0, limit: int = 30) -> list[dict]:
         """只给出可核对的候选。即使只有一个同名联系人，也不擅自绑定。"""
         rows = self.db.execute(

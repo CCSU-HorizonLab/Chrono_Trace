@@ -413,6 +413,38 @@ def test_pair_timeline_checks_independent_events_once_and_keeps_shared_roles(db)
         db.set_progress_handler(None, 0)
 
 
+def test_concurrent_retraction_is_visible_on_next_read_without_mixing_snapshots(db, monkeypatch):
+    g = RelationshipGraph("a")
+    left, right = chat(db, "lin", "小林"), chat(db, "ning", "周宁")
+    say(db, left, "展板源文件我交给周宁了", 10)
+    mid = say(db, right, "收到小林的源文件了，展板改稿找我", 20)
+    pair = [g.build_batch(cid)["peer_id"] for cid in (left, right)]
+    project = g._event_projection
+    path = db.execute("PRAGMA database_list").fetchone()["file"]
+
+    def retract_before_read(*args, **kwargs):
+        projection = project(*args, **kwargs)
+        writer = sqlite3.connect(path, isolation_level=None, timeout=.5)
+        try:
+            writer.execute("PRAGMA foreign_keys=ON")
+            writer.execute("DELETE FROM messages WHERE id=?", (mid,))
+        finally:
+            writer.close()
+        return projection
+
+    with monkeypatch.context() as patch:
+        patch.setattr(g, "_event_projection", retract_before_read)
+        assert len(g.timeline(*pair)) == 2
+    assert not db.in_transaction and not g.timeline(*pair)
+    db.execute("BEGIN")
+    try:
+        with pytest.raises(ValueError):
+            g.overview(-1)
+        assert db.in_transaction
+    finally:
+        db.rollback()
+
+
 def test_idle_checks_and_small_backfill_seek_directly_to_each_cursor(db):
     """未 ANALYZE 的分组导入库也只能按每个会话的游标查找，避免每轮扫描其他人的历史。"""
     from app.services.relationship_graph.extract import VERSION

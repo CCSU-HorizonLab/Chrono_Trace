@@ -123,7 +123,9 @@ def for_style(context, chats, model_config, budget: int) -> tuple[StyleHint | No
         if budget <= len(STYLE_HEADING):
             return None, "prompt_budget"
         scene = scene_of(str(chats[-1].get("content") or ""))
-        data = RelationshipGraph(context["account_wxid"], get_db()).behavior(context["conversation_id"], scene)
+        data = RelationshipGraph(context["account_wxid"], get_db()).behavior(
+            context["conversation_id"], scene, as_of=int(time.time()),
+        )
         if data["status"] != "ready":
             return None, data["status"]
         changes = _phrasing(data["difference"])

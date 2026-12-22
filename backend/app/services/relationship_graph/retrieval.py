@@ -74,7 +74,7 @@ def relation_reference(db, account, cid, question, at) -> Reference | None:
                FROM graph_visible_evidence e JOIN graph_relation_signal r
                  ON e.account_wxid=r.account_wxid AND e.claim_id=r.claim_id AND e.message_id=r.message_id
                WHERE e.account_wxid=? AND e.conversation_id=? AND e.message_time<=?
-                 AND e.state='active' AND e.revision=1
+                 AND e.state='active'
            ) SELECT * FROM recent WHERE pos=1 ORDER BY message_time DESC,message_id DESC""",
         (account, cid, at),
     )
@@ -128,11 +128,11 @@ def handoff_reference(db, account: str, conversation_id: int, question: str, at:
     # 先看本会话的交出记录。没有相关资料时，无须读取通讯录和其他会话。
     sent = db.execute(
         """SELECT h.item,h.claim_id,h.actor_id FROM graph_handoff h
-           JOIN graph_visible_evidence e ON e.account_wxid=h.account_wxid
+           JOIN graph_original_evidence e ON e.account_wxid=h.account_wxid
                 AND e.claim_id=h.claim_id AND e.message_id=h.message_id
            WHERE h.account_wxid=? AND h.actor_id=(
                 SELECT id FROM graph_visible_node WHERE account_wxid=? AND conversation_id=? AND kind='person')
-             AND e.conversation_id=? AND h.side='sent' AND e.state='active' AND e.revision=1
+             AND e.conversation_id=? AND h.side='sent' AND e.state='active'
              AND e.message_time BETWEEN ? AND ?""",
         (account, account, conversation_id, conversation_id, at - FRESH_SECONDS, at),
     )

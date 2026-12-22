@@ -23,6 +23,8 @@
 | `get_relationship_handoff_people(after_id=0, limit=30, claim_id=None)` | 默认返回重名或已失效的交接指代。传主张 ID 可复查单项。候选带私聊 ID，便于同名时打开会话核对。 |
 | `resolve_relationship_handoff(claim_id, expected_revision, person_id=None)` | 仅确认本条交接中的人名。传上次读取的 `binding_revision`，首次为 0。省略人物 ID 撤销选择，恢复自动匹配。 |
 | `correct_relationship(claim_id, expected_revision, object_id=None, reject=False)` | 不传新目标时确认当前指向，传同类型节点 ID 时改绑，传 `reject=true` 时否认。只修改该条主张，过期版本要求刷新。 |
+| `get_relationship_corrections(limit=30, before=None, claim_id=None)` | 按更正时间倒序返回当前账号的可恢复记录和 `next_before`。可只查一条主张。只给出更正摘要，不返回原文。 |
+| `restore_relationship(claim_id, expected_revision, target_revision)` | 恢复选中旧版本的指向和状态。传记录中的当前 `revision` 和待恢复的 `target_revision`。 |
 | `get_relationship_build_status()` | 返回后台状态、当前账号本次运行处理量、命中量、排队会话数和失败会话数。 |
 | `set_relationship_build_paused(paused)` | 暂停或恢复当前账号的后台任务。暂停在当批结束后生效，切号或下次启动以新会话继续。 |
 
@@ -46,7 +48,11 @@
 
 **同名交接。** 交接中的人名和事件节点分开纠正。`graph_handoff_resolution` 对单条来源保留版本，只接受当前账号、同一称呼匹配的可见私聊人物。选择后仍需对方提供相互指认且时间、资料相符的回执。选错人不会凭空建立共同事件。所选私聊隐藏或删除后暂停匹配，须重新核对或显式恢复自动匹配。修改或删除交接原文时撤销相应绑定记录。版本号独立于主张修订号。
 
-**增量与纠错。** 每批在同一短事务内写结果和检查点。新导入的历史消息按入库 ID 补扫，原文修改时撤回相关证据并重置受影响会话的游标。一次查询内的身份、交接配对和证据共用 SQLite 读快照。查询过程中其他连接提交的变化在下次读取时生效。不同页面之间不锁定快照。第一版修订记录用于防止重跑覆盖人工更正，未开放通用撤销、通用推理依赖和群聊增强。
+**增量与纠错。** 每批在同一短事务内写结果和检查点。新导入的历史消息按入库 ID 补扫，原文修改时撤回相关证据并重置受影响会话的游标。一次查询内的身份、交接配对和证据共用 SQLite 读快照。查询过程中其他连接提交的变化在下次读取时生效。不同页面之间不锁定快照。
+
+**恢复误操作。** [修订记录](../../backend/tests/test_relationship_corrections.py)保留每次确认、改绑、否认和恢复之前的版本。例如误把小周绑定到同名联系人后，可恢复到待确认状态。每条记录的 `state` 和 `object_id` 表示当前选择，`target_state` 和 `target_id` 表示可恢复的选择。恢复会新增修订，版本号只增不减。恢复为同一选择不重复写入。被否认的主张仅能从纠错列表找回，普通查询仍不显示。
+
+恢复时重新核对账号、原文和涉及的人物。失去全部证据、来源私聊隐藏、旧目标不可用或版本已变时拒绝恢复。恢复关系开始或结束陈述后，阶段、行为取样和关系问答同步重算。恢复交接的原始事件后，仍需按当前的同名消歧和双方证据重新核对。交接人名的人工选择单独使用 `resolve_relationship_handoff` 管理。恢复不还原已删除消息、历史昵称或过去的整张图。
 
 **回复建议。** [建议入口](../../backend/app/services/realtime/relationship_context.py) 优先读取本次手动问题。没有具体要求或只问“怎么回”时，才读取净化后最后一句对方消息。[交接检索](../../backend/app/services/relationship_graph/retrieval.py) 只对当前交出人会话中明确询问相同资料和分工的问题生效。例如“展板标题错了，找谁改？”可提示先向周宁核实安排。姓名取自当前对方提过的称呼，另一段私聊只核对职责。只收件、职责不同、同名、重复交接、相关私聊未扫完、来源撤销或交出时间超过 90 天时不推荐人选。90 天是可复测的工程初值，不改变历史记录。
 

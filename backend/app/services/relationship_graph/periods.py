@@ -61,7 +61,7 @@ def relationship_periods(db, account, cid, at, limit, before):
            FROM graph_visible_evidence e JOIN graph_relation_signal r
              ON e.account_wxid=r.account_wxid AND e.claim_id=r.claim_id AND e.message_id=r.message_id
            WHERE e.account_wxid=? AND e.conversation_id=? AND e.message_time<=?
-             AND e.state='active' AND e.revision=1
+             AND e.state='active'
            ORDER BY e.message_time,r.action='end',e.message_id""",
         (account, cid, at),
     )

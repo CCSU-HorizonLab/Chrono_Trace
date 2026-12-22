@@ -161,7 +161,7 @@ class GraphQueries:
                  SELECT e.conversation_id,r.relation,max(e.message_time) AS ended
                  FROM graph_relation_signal r JOIN graph_visible_evidence e
                    ON e.account_wxid=r.account_wxid AND e.claim_id=r.claim_id AND e.message_id=r.message_id
-                 WHERE r.account_wxid=:account AND r.action='end' AND e.state='active' AND e.revision=1
+                 WHERE r.account_wxid=:account AND r.action='end' AND e.state='active'
                    AND (e.subject_id=:focus OR e.object_id=:focus) AND e.message_time<=:at
                  GROUP BY e.conversation_id,r.relation
                ), links AS (
@@ -169,7 +169,7 @@ class GraphQueries:
                         e.predicate AS label, e.message_time AS ts, 2 AS priority
                  FROM graph_visible_evidence e
                  LEFT JOIN graph_relation_signal r ON r.account_wxid=e.account_wxid AND r.claim_id=e.claim_id
-                   AND r.message_id=e.message_id AND e.revision=1
+                   AND r.message_id=e.message_id
                  LEFT JOIN endings x ON x.conversation_id=e.conversation_id AND x.relation=r.relation
                  WHERE e.account_wxid=:account AND e.state='active' AND e.object_kind='person'
                    AND (e.subject_id=:focus OR e.object_id=:focus) AND e.message_time<=:at
@@ -265,6 +265,28 @@ class GraphQueries:
     @_read_snapshot
     def feedback(self, conversation_id: int, as_of: int | None = None, limit: int = 100) -> dict:
         return feedback_summary(self.db, self.account, conversation_id, self._time(as_of), self._limit(limit, 500))
+
+    def corrections(self, limit: int = 30, before: list | None = None, claim_id: int | None = None) -> dict:
+        """仅返回本人可恢复的修订摘要。否认项仍不开放原文和普通查询。"""
+        self._limit(limit)
+        if ((claim_id is not None and (type(claim_id) is not int or not 0 < claim_id < 2**63))
+                or (before is not None and (not isinstance(before, (tuple, list)) or len(before) != 3
+                    or any(type(i) is not int or not 0 <= i < 2**63 for i in before)))):
+            raise ValueError("纠错记录或分页位置无效")
+        recorded_at, key, version = before or (2**63 - 1,) * 3
+        rows = self.db.execute(
+            """SELECT claim_id,recorded_at,subject_id,subject_name,predicate,object_kind,
+                      revision,state,object_id,object_name,target_revision,target_state,target_id,target_name
+               FROM graph_restorable_revision
+               WHERE account_wxid=? AND (? IS NULL OR claim_id=?)
+                 AND (recorded_at,claim_id,target_revision)<(?,?,?)
+               ORDER BY recorded_at DESC,claim_id DESC,target_revision DESC LIMIT ?""",
+            (self.account, claim_id, claim_id, recorded_at, key, version, limit + 1),
+        ).fetchall()
+        items = [dict(r) for r in rows[:limit]]
+        next_before = ([items[-1][k] for k in ("recorded_at", "claim_id", "target_revision")]
+                       if len(rows) > limit else None)
+        return {"corrections": items, "next_before": next_before}
 
     def evidence(self, claim_id: int, limit: int = 20, before_id: int | None = None,
                  message_id: int | None = None, as_of: int | None = None) -> list[dict]:

@@ -227,37 +227,56 @@ class RelationshipGraph(GraphQueries):
     def correct(self, claim_id: int, expected_revision: int, *, object_id: int | None = None,
                 reject: bool = False) -> dict:
         """确认原指向、改绑或否认。修改的是一条主张，不全局合并同名人物。"""
-        if type(reject) is not bool or (reject and object_id is not None):
+        if (type(reject) is not bool or (reject and object_id is not None)
+                or any(type(i) is not int or not 0 < i < 2**63 for i in (claim_id, expected_revision))):
             raise ValueError("纠错参数冲突")
         with write_transaction(self.db):
             row = self.db.execute(
-                """SELECT subject_id,object_id,object_kind,revision,state FROM graph_visible_evidence
+                """SELECT claim_id,subject_id,object_id,object_kind,revision,state FROM graph_visible_evidence
                    WHERE account_wxid=? AND claim_id=? LIMIT 1""",
                 (self.account, claim_id),
             ).fetchone()
             if not row or row["revision"] != expected_revision:
                 raise ValueError("关系已变化或不可用，请刷新")
             target = row["object_id"] if object_id is None else self._visible_node(object_id, row["object_kind"])["id"]
-            if target != row["object_id"] and self.db.execute(
-                "SELECT 1 FROM graph_relation_signal WHERE account_wxid=? AND claim_id=? LIMIT 1",
-                (self.account, claim_id),
-            ).fetchone():
-                raise ValueError("双方直接陈述不能改指第三人，可否认这条记录")
-            if row["subject_id"] == target:
-                raise ValueError("关系两端不能是同一节点")
-            state = "rejected" if reject else "active"
-            if (target, state) == (row["object_id"], row["state"]):
-                return {"claim_id": claim_id, "revision": expected_revision, "state": state}
+            return self._revise(row, target, "rejected" if reject else "active")
+
+    def restore(self, claim_id: int, expected_revision: int, target_revision: int) -> dict:
+        """恢复指定版本的状态和指向。保留后续修订，旧客户端不能用旧版本覆盖新选择。"""
+        if (any(type(i) is not int or not 0 < i < 2**63 for i in (claim_id, expected_revision, target_revision))
+                or target_revision >= expected_revision):
+            raise ValueError("恢复版本无效")
+        with write_transaction(self.db):
+            row = self.db.execute(
+                """SELECT * FROM graph_restorable_revision
+                   WHERE account_wxid=? AND claim_id=? AND revision=? AND target_revision=?""",
+                (self.account, claim_id, expected_revision, target_revision),
+            ).fetchone()
+            if not row:
+                raise ValueError("关系已变化或不可用，请刷新")
+            return self._revise(row, row["target_id"], row["target_state"])
+
+    def _revise(self, row, target, state):
+        claim_id, revision = row["claim_id"], row["revision"]
+        if target != row["object_id"] and self.db.execute(
+            "SELECT 1 FROM graph_relation_signal WHERE account_wxid=? AND claim_id=? LIMIT 1",
+            (self.account, claim_id),
+        ).fetchone():
+            raise ValueError("双方直接陈述不能改指第三人，可否认这条记录")
+        if row["subject_id"] == target:
+            raise ValueError("关系两端不能是同一节点")
+        if (target, state) != (row["object_id"], row["state"]):
             self.db.execute(
                 """INSERT INTO graph_revision(account_wxid,claim_id,revision,previous_object_id,previous_state)
                    VALUES (?,?,?,?,?)""",
-                (self.account, claim_id, expected_revision, row["object_id"], row["state"]),
+                (self.account, claim_id, revision, row["object_id"], row["state"]),
             )
             self.db.execute(
                 """UPDATE graph_claim SET object_id=?,state=?,revision=revision+1
                    WHERE account_wxid=? AND id=?""", (target, state, self.account, claim_id),
             )
-            return {"claim_id": claim_id, "revision": expected_revision + 1, "state": state}
+            revision += 1
+        return {"claim_id": claim_id, "revision": revision, "state": state}
 
     def resolve_handoff(self, claim_id: int, expected_revision: int, person_id: int | None = None) -> dict:
         """只确认这一条交接中提及的对象。传空表示撤销人工绑定，恢复自动判断。"""

@@ -1253,6 +1253,35 @@ CREATE TABLE IF NOT EXISTS graph_revision (
     PRIMARY KEY (account_wxid, claim_id, revision),
     FOREIGN KEY (account_wxid, claim_id) REFERENCES graph_claim(account_wxid,id) ON DELETE CASCADE
 );
+CREATE INDEX IF NOT EXISTS idx_graph_revision_recent
+ON graph_revision(account_wxid,recorded_at DESC,claim_id DESC,revision DESC);
+
+-- 否认项不应重回普通查询。只有纠错记录可在原文、双方和旧目标仍可见时列出旧版本。
+CREATE VIEW IF NOT EXISTS graph_restorable_revision AS
+SELECT r.account_wxid,r.claim_id,r.recorded_at,r.revision AS target_revision,
+       r.previous_state AS target_state,t.id AS target_id,t.display_name AS target_name,
+       g.revision,g.state,g.subject_id,s.display_name AS subject_name,g.predicate,
+       g.object_id,o.display_name AS object_name,o.kind AS object_kind
+FROM graph_revision r
+JOIN graph_claim g ON g.account_wxid=r.account_wxid AND g.id=r.claim_id
+JOIN graph_visible_node s ON s.account_wxid=g.account_wxid AND s.id=g.subject_id
+JOIN graph_visible_node p ON p.account_wxid=g.account_wxid AND p.id=g.speaker_id
+JOIN graph_visible_node o ON o.account_wxid=g.account_wxid AND o.id=g.object_id
+JOIN graph_visible_node t ON t.account_wxid=r.account_wxid AND t.id=r.previous_object_id AND t.kind=o.kind
+WHERE r.revision<g.revision AND EXISTS (
+    SELECT 1 FROM graph_evidence e JOIN messages m ON m.id=e.message_id
+    JOIN conversations c ON c.id=m.conversation_id AND c.account_wxid=e.account_wxid
+    WHERE e.account_wxid=r.account_wxid AND e.claim_id=r.claim_id
+      AND c.is_deleted=0 AND c.platform='wechat' AND c.conversation_type='private'
+);
+
+-- 事件改绑后不再按原始交接自动配对。恢复原指向时版本号仍递增，不能只判断版本为 1。
+CREATE VIEW IF NOT EXISTS graph_original_evidence AS
+SELECT e.* FROM graph_visible_evidence e
+WHERE e.revision=1 OR e.object_id=(
+    SELECT previous_object_id FROM graph_revision r
+    WHERE r.account_wxid=e.account_wxid AND r.claim_id=e.claim_id AND r.revision=1
+);
 
 -- 分条陈述以说完的那一条为锚点。前半句不可独立佐证，任一来源消失都要撤下这次陈述。
 CREATE TABLE IF NOT EXISTS graph_statement_context (

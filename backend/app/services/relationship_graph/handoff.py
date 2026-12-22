@@ -87,10 +87,10 @@ def matched_handoffs(db, account: str, focus: int, at: int, *, item: str | None 
     rows = db.execute(
         """SELECT h.side,h.counterpart,h.item,h.duty,h.claim_id,h.message_id,h.binding_mode,h.bound_username,
                   e.subject_id,e.subject_name,e.object_id,e.object_name,e.message_time,c.username,e.conversation_id
-           FROM graph_resolved_handoff h JOIN graph_visible_evidence e
+           FROM graph_resolved_handoff h JOIN graph_original_evidence e
              ON e.account_wxid=h.account_wxid AND e.claim_id=h.claim_id AND e.message_id=h.message_id
            JOIN conversations c ON c.id=e.conversation_id
-           WHERE h.account_wxid=:account AND e.state='active' AND e.revision=1
+           WHERE h.account_wxid=:account AND e.state='active'
              AND e.message_time<=:at AND (:item IS NULL OR h.item=:item) AND h.item IN (
                 SELECT item FROM graph_handoff WHERE account_wxid=:account AND actor_id=:focus)
            ORDER BY e.message_time,h.message_id""",
@@ -136,10 +136,10 @@ def handoff_people(db, account, *, after_id=0, limit=30, claim_id=None):
     rows = db.execute(
         """SELECT h.claim_id,h.actor_id,h.message_id,h.counterpart,h.item,h.side,h.binding_mode,
                   h.binding_revision,h.bound_id,e.conversation_id,e.message_time
-           FROM graph_resolved_handoff h JOIN graph_visible_evidence e
+           FROM graph_resolved_handoff h JOIN graph_original_evidence e
              ON e.account_wxid=h.account_wxid AND e.claim_id=h.claim_id AND e.message_id=h.message_id
            WHERE h.account_wxid=? AND h.claim_id>? AND (? IS NULL OR h.claim_id=?)
-             AND e.state='active' AND e.revision=1 ORDER BY h.claim_id""",
+             AND e.state='active' ORDER BY h.claim_id""",
         (account, after_id, claim_id, claim_id),
     )
     directory = AliasDirectory(db, account)

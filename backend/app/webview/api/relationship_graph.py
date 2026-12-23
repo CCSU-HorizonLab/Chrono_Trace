@@ -71,6 +71,10 @@ class RelationshipGraphApiMixin:
                                   limit: int = 30, before: list | None = None, as_of: int | None = None):
         return self._graph_call(RelationshipGraph.timeline, left_id, right_id, limit, before, as_of)
 
+    def get_relationship_card_history(self, person_id: int, role: str = "card", direction: str = "all",
+                                      as_of: int | None = None, limit: int = 30, before: list | None = None):
+        return self._graph_call(RelationshipGraph.card_history, person_id, role, direction, as_of, limit, before)
+
     def get_relationship_periods(self, conversation_id: int, as_of: int | None = None,
                                  limit: int = 30, before: list | None = None):
         return self._graph_call(RelationshipGraph.periods, conversation_id, as_of, limit, before)

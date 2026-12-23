@@ -14,6 +14,7 @@
 | `get_relationship_overview(focus_id=None, as_of=None, limit=12, offset=0)` | 省略焦点时以本人为中心，尚未建图返回空列表和空焦点。每对人物一条摘要，区分直接关系、共同事件或组织、普通私聊。秒级时间点用于筛选证据时间和有效期，不提供改绑前的历史版本快照。 |
 | `get_relationship_people(query="", after_id=0, limit=30, as_of=None)` | 按人物 ID 顺序检索，返回 `people` 和 `next_after_id`。可搜显示名、昵称、备注和联系人别名，保留全部同名人物。无搜索词时浏览列表，每页最多 100 人。 |
 | `get_relationship_timeline(left_id, right_id=None, limit=30, before=None, as_of=None)` | 单人查看直接陈述和角色，两人查看直接关系及共同事件或组织的双方角色。用末项的 `[last_seen, claim_id]` 翻页，同一事件的角色可按 `object_id` 分组。可指定消息截止时间。 |
+| `get_relationship_card_history(person_id, role="card", direction="all", as_of=None, limit=30, before=None)` | 按名片上的人或与本人收发名片的私聊对象，逐次查看名片往来。支持收发筛选、历史截止和游标翻页。 |
 | `get_relationship_periods(conversation_id, as_of=None, limit=30, before=None)` | 查看双方直接陈述的关系阶段。`complete` 表示截止时点前的消息是否已建图。返回 `periods` 和 `next_before`，后者原样用于下页。 |
 | `get_relationship_behavior_overview(conversation_id, as_of=None)` | 一次查看本人面对该联系人的五类场景差异。返回共用的时间窗、采样限制和各场景的样本量、可比状态及变化，不含其他人的身份或原文位置。 |
 | `get_relationship_behavior(conversation_id, scene="general", as_of=None)` | 按需查看本人在当前私聊中的首句回复、同场景其他对象基线、当前差异和前期变化。 |
@@ -48,6 +49,12 @@
 **职责变化。** 接收者在原私聊明确说“我不再负责展板改稿了”后，旧交接仍可查，建议从这条消息起停止推荐该人。时间线在相应回执上附 `duty_end`，含首条匹配变更的主张 ID、消息 ID 和时间。可按 ID 回查、否认和恢复。只核对同一人、同一资料及对应分工，“改稿、修改、修订”视为同类。明确说不再负责整份资料也会停用该资料的推荐。无法指明项目的短句、转述和推测不参与。变更只在本机筛选人选，不将变更原文或私聊原因写入提示，也不推断接任者。见[职责变更测试](../../backend/tests/test_relationship_duties.py)。
 
 **身份依据。** 私聊名片仅在原始结构保留有效账号时建立“转发名片”或“收到名片”关系。日后导入同一账号的私聊，原节点可沿用。回查只返回名片占位符和消息位置，不输出名片 XML。文本提及使用同账号的显示名、昵称、备注和别名召回候选。即使匹配名唯一也不会据此直接确认关系。
+
+**名片往来。** 例如我把陈青的名片发给小林。用陈青的节点和 `role=card` 能查这张名片在不同私聊里的流转。用小林的节点和 `role=peer` 能查我与小林收发过哪些名片。`sent` 表示本人发出，`received` 表示本人收到，默认 `all`。名片上的人即使没有私聊也可查流转，仍不开放独立画像。记录只证明收发，无法证明两人已认识、互加好友或见过面。
+
+返回 `entries` 中的 `peer_id`、`peer_name` 是私聊对象，`card_id`、`card_name` 是名片指向的人。重名按节点区分。同一张名片多次发送可能共用一个 `claim_id`，每条保留独立的 `message_id`、`message_time`、`conversation_id`、`direction` 和当前纠错版本 `revision`。翻页带回 `as_of` 和 `next_before`，原文用主张、消息编号和相同截止时间回查。撤回、隐藏、改绑、否认和恢复在下一次查询时生效。
+
+`complete` 仅表示相应范围内截止当时的名片已扫描。跨私聊查某人的名片时要检查当前账号下所有可见私聊，按私聊对象查询时只检查该会话。没有可核对的名片记录时，不能据此断言从未收发。见[名片查询实现](../../backend/app/services/relationship_graph/cards.py)和[虚构回放测试](../../backend/tests/test_relationship_cards.py)。
 
 **历史消息兼容。** 第 7 版抽取器按原有批次重新扫描旧进度，兼容明文、UTF-8 二进制和 zstd 压缩的私聊文本及名片。先限制输入与解压大小，再按完整文本检查 80 字的陈述、320 字的回复样本和 16,384 字的名片。不能解码或超长的消息不参与判断，也不跳过它们拼接前后两句。证据和回复样例回查返回可读文字，原消息保持不变。[二进制来源测试](../../backend/tests/test_relationship_sources.py)覆盖跨批补扫、权限、分条证据、重复导入及解码失败。
 

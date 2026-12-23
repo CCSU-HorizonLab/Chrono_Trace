@@ -9,6 +9,7 @@ from functools import wraps
 
 from ..wechat.content_codec import decode_message_content
 from .behavior import behavior_overview, compare_behavior, example
+from .cards import card_history
 from .feedback import feedback_summary
 from .handoff import duty_ends, handoff_people, matched_handoffs
 from .identity import AliasDirectory, normalize_label
@@ -254,6 +255,13 @@ class GraphQueries:
             if row["claim_id"] in endings:
                 row["duty_end"] = endings[row["claim_id"]]
         return rows
+
+    @_read_snapshot
+    def card_history(self, person_id: int, role: str = "card", direction: str = "all",
+                     as_of: int | None = None, limit: int = 30, before: list | None = None) -> dict:
+        person = self._visible_node(person_id, "person")
+        return card_history(self.db, self.account, person, role, direction, self._time(as_of),
+                            self._limit(limit), before)
 
     @_read_snapshot
     def periods(self, conversation_id: int, as_of: int | None = None,

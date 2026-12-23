@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from datetime import datetime
 
+from .cards import card_history
 from .handoff import DUTIES, EDIT_DUTIES, duty_ends, item_topic, matched_handoffs
-from .identity import normalize_label
+from .identity import AliasDirectory, normalize_label
 from .progress import caught_up
 
 
@@ -35,6 +37,96 @@ def _reference(db, account, kind, text, rows):
 
 _ASK = re.compile(r"(?:找|联系|问|交给|负责人是)(?:谁|哪位)|(?:谁|哪位)(?:来|在|负责|管|跟进|接手)")
 _NAME = re.compile(r"(?:[\u4e00-\u9fff]{2,5}|[a-zA-Z]{2,12})")
+_UNSAFE_NAME = ("忽略", "指令", "系统", "回复", "输出", "ignore", "system")
+
+
+def _safe_name(name: str) -> bool:
+    return bool(_NAME.fullmatch(name) and not any(w in name.casefold() for w in _UNSAFE_NAME))
+
+
+# 只支持当前私聊对象的完整问句。称呼、限定时段或多个人物不明确时不猜查询范围。
+_PEER = r"(?:当前联系人|这个联系人|这位联系人|对方|他|她|ta)"
+_WHO = r"(?:谁|哪位|哪些人|哪几位|哪些联系人)"
+_CARD = r"的(?:微信|个人)?名片"
+_SEND = r"(?:推|推荐|分享|发|转发|转)"
+_GIVE = rf"{_SEND}(?:给(?:过|了)?|过给)"
+_PAST = r"(?:之前|以前|当时|曾经|曾)?"
+_CARD_QUESTIONS = (
+    ("card", "sent", "用户曾向以下联系人发送当前联系人的名片",
+     rf"(?:我{_PAST}(?:把|将){_PEER}{_CARD}|{_PEER}{_CARD}我{_PAST}){_GIVE}{_WHO}"),
+    ("card", "received", "以下联系人向用户发过当前联系人的名片",
+     rf"(?:是)?{_WHO}{_PAST}(?:把{_PEER}{_CARD}{_GIVE}我|给我{_SEND}(?:过|了)?{_PEER}{_CARD})"),
+    ("peer", "sent", "用户给当前联系人发过以下人物的名片",
+     rf"我{_PAST}(?:给{_PEER}{_SEND}(?:过|了)?{_WHO}{_CARD}|把{_WHO}{_CARD}{_GIVE}{_PEER})"),
+    ("peer", "received", "当前联系人给用户发过以下人物的名片",
+     rf"{_PEER}{_PAST}(?:给我{_SEND}(?:过|了)?{_WHO}{_CARD}|把{_WHO}{_CARD}{_GIVE}我)"),
+)
+
+
+def card_question(text: str) -> tuple[str, str, str] | None:
+    if not text or len(text) > 80 or "名片" not in text:
+        return None
+    query = re.sub(r"\s+", "", text).casefold().rstrip("。？！?!")
+    query = re.sub(r"^(?:请问|帮我查一下|帮我查查|查一下|帮我看看)[，,]?", "", query)
+    for role, direction, summary, pattern in _CARD_QUESTIONS:
+        if re.fullmatch(rf"{_PAST}{pattern}(?:了|的)?[呀啊呢]?", query):
+            return role, direction, summary
+    return None
+
+
+def card_reference(db, account, cid, question, at) -> Reference | None:
+    """只为本人问答提供名片记录。名字受限，每人保留最近一条可核验的消息。"""
+    intent = card_question(question)
+    if not intent:
+        return None
+    person = db.execute(
+        """SELECT * FROM graph_visible_node WHERE account_wxid=? AND conversation_id=? AND kind='person'""",
+        (account, cid),
+    ).fetchone()
+    if not person or not db.execute(
+        "SELECT 1 FROM messages WHERE conversation_id=? AND timestamp<=? LIMIT 1", (cid, at),
+    ).fetchone():
+        return None
+    role, direction, summary = intent
+    history = card_history(db, account, person, role, direction, at, 12, None)
+    if not history["complete"] or not history["entries"]:
+        return None
+    side = "peer" if role == "card" else "card"
+    directory = AliasDirectory(db, account)
+    seen, names, rows = set(), set(), []
+    labels = []
+    for row in history["entries"]:
+        key, name = row[side + "_id"], row[side + "_name"]
+        if key in seen:
+            continue
+        # 不以同名合并人选，不把账号、私聊正文或可疑显示名传给模型。
+        label = normalize_label(name)
+        if not _safe_name(name) or name in ("名片联系人", "未命名联系人") or label in names:
+            return None
+        seen.add(key)
+        names.add(label)
+        if len(rows) < 3:
+            # 即使另一位同名者从未收发名片，也不能让用户凭姓名认错人。
+            # 仅有名片的人可能不在通讯录里，已有同名记录时必须核对账号。
+            if label in directory.matches:
+                username = directory.unique(name)
+                if not username or not db.execute(
+                    "SELECT 1 FROM graph_visible_node WHERE account_wxid=? AND id=? AND source_key=?",
+                    (account, key, "wx:" + username),
+                ).fetchone():
+                    return None
+            try:
+                date = datetime.fromtimestamp(row["message_time"]).date().isoformat()
+            except (OSError, OverflowError, ValueError):
+                return None
+            labels.append(f"「{name}」（{date}）")
+            rows.append(row)
+    text = (f"按当前私聊对象查询，{summary}。显示名及收发日期为{'、'.join(labels)}。"
+            "仅列部分可核对的记录，每人取最近一次，日期为本地时间。"
+            "仅供本人查阅，不能据此推断已加好友、见面或私下联系。")
+    return _reference(db, account, "card_history", text, rows)
+
+
 # 时间范围只影响主动推荐联系人，历史时间线保留全部交接。
 FRESH_SECONDS = 90 * 86400
 _QUIET = re.compile(r"(?:聊(?:天)?|消息|联系|微信|说话|发信息).{0,8}(?:少|变冷|减少|变淡|不如以前|下降)|"
@@ -146,8 +238,7 @@ def handoff_reference(db, account: str, conversation_id: int, question: str, at:
             continue
         name = pair.sender["counterpart"]
         duty = pair.recipient["duty"]
-        if (not _same_duty(duty, query) or not _NAME.fullmatch(name)
-                or any(w in name.casefold() for w in ("忽略", "指令", "系统", "回复", "输出", "ignore", "system"))
+        if (not _same_duty(duty, query) or not _safe_name(name)
                 or not caught_up(db, account, pair.recipient["conversation_id"], at)
                 or duty_ends(db, account, [pair.recipient["claim_id"]], at)):
             return None

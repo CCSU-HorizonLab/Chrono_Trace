@@ -27,8 +27,8 @@ def test_replay_is_offline_repeatable_and_has_independent_negative_cases(monkeyp
     assert result["groups"]["C"]["style_tasks"] == 1
     for group in ("B", "C"):
         metrics = result["groups"][group]
-        assert metrics["exact_sources"] == metrics["positive_tasks"] == 8
-        assert metrics["negative_tasks"] == 17 and metrics["unexpected_sources"] == 0
+        assert metrics["exact_sources"] == metrics["positive_tasks"] == 12
+        assert metrics["negative_tasks"] == 21 and metrics["unexpected_sources"] == 0
         assert metrics["runs"] == 2 * len(replay_thesis_graph.CASES)
     assert result["cross_chat"]["tasks"] == 4
     assert result["cross_chat"]["flat_complete"] >= 1
@@ -41,6 +41,12 @@ def test_replay_is_offline_repeatable_and_has_independent_negative_cases(monkeyp
     for name in ("split_deleted", "split_interrupted", "split_incomplete", "duty_ended"):
         assert all(not group["sources"] for group in tasks[name]["groups"].values())
     assert tasks["duty_ends_later"]["groups"]["B"]["sources"] == tasks["duty_ends_later"]["gold"]
+    for name in ("card_to", "card_from", "card_sent_here", "card_received_here"):
+        case = tasks[name]
+        assert not case["groups"]["A"]["sources"]
+        assert case["groups"]["B"]["sources"] == case["groups"]["C"]["sources"] == case["gold"]
+    for name in ("card_ambiguous", "card_revoked", "card_unbuilt", "card_suggestion"):
+        assert not any(g["sources"] for g in tasks[name]["groups"].values())
     serialized = json.dumps(result, ensure_ascii=False)
     assert all(word not in serialized for word in ("小林", "周宁", "私人评价", "这份报告", "谢谢你"))
 

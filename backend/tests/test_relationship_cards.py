@@ -4,14 +4,7 @@ import json
 
 from app.services.relationship_graph import RelationshipGraph
 from app.webview.bridge import Bridge
-from relationship_samples import chat, isolated_db as db, say
-
-
-def card(db, cid, target, at, mine=True, nickname="阿青"):
-    xml = f'<msg username="{target}" nickname="{nickname}" bigheadimgurl="private-url"/>'
-    mid = say(db, cid, xml, at, mine)
-    db.execute("UPDATE messages SET message_type=42 WHERE id=?", (mid,))
-    return mid
+from relationship_samples import card, chat, isolated_db as db, say
 
 
 def test_distinguishes_the_person_on_the_card_from_the_chat_peer_and_preserves_each_send(db):

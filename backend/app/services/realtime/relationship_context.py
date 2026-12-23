@@ -12,7 +12,8 @@ from ...db.connection import get_db
 from ..relationship_graph import RelationshipGraph
 from ..relationship_graph.behavior import scene_of
 from ..relationship_graph.retrieval import (
-    Reference, handoff_reference, is_handoff_question, relation_reference, relationship_question,
+    Reference, card_question, card_reference, handoff_reference, is_handoff_question, relation_reference,
+    relationship_question,
 )
 from .rag.config import is_remote_llm_model, load_rag_settings
 from .task_router import _latest_user_input
@@ -60,8 +61,16 @@ def for_reply(context, chats, model_config, budget: int, *, direct=False) -> tup
         return None, ""
     try:
         question = _question(context, chats)
-        relation = relationship_question(_latest_user_input(context)) if direct else ""
-        if not relation and not is_handoff_question(question):
+        manual = _latest_user_input(context) if direct else ""
+        cards = card_question(manual)
+        relation = relationship_question(manual)
+        if cards:
+            lookup = card_reference
+        elif relation:
+            lookup = relation_reference
+        elif is_handoff_question(question):
+            lookup = handoff_reference
+        else:
             return None, ""
         reason = _access(context, model_config)
         if reason:
@@ -72,11 +81,12 @@ def for_reply(context, chats, model_config, budget: int, *, direct=False) -> tup
         # 多次 SELECT 共用一个读快照，不等待后台建图，也不提交调用者已有的事务。
         db.execute("SAVEPOINT graph_reply")
         try:
-            lookup = relation_reference if relation else handoff_reference
             ref = lookup(db, context["account_wxid"], context["conversation_id"], question, int(time.time()))
         finally:
             db.execute("RELEASE graph_reply")
         if not ref:
+            if cards:
+                return None, "unverified_card_history"
             return None, "unknown_frequency_cause" if relation == "frequency" else "insufficient_evidence"
         if len(ref.text) > min(budget, BLOCK_LIMIT):
             return None, "prompt_budget"

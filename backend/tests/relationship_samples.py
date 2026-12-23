@@ -29,3 +29,10 @@ def say(db, cid, text, at=100, mine=False):
            SELECT id,username,?,1,?,?,1 FROM conversations WHERE id=?""",
         (int(mine), text, at, cid),
     ).lastrowid
+
+
+def card(db, cid, target, at, mine=True, nickname="阿青"):
+    xml = f'<msg username="{target}" nickname="{nickname}" bigheadimgurl="private-url"/>'
+    mid = say(db, cid, xml, at, mine)
+    db.execute("UPDATE messages SET message_type=42 WHERE id=?", (mid,))
+    return mid

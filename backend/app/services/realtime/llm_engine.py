@@ -692,6 +692,7 @@ class LLMSuggestionEngine(SuggestionParsingMixin, LlmClientMixin, SuggestionEngi
             summary = {
                 "state": "relationship_graph",
                 "label": ("已参考交接与分工记录" if manifest["graph_kind"] == "handoff"
+                          else "已参考名片收发记录" if manifest["graph_kind"] == "card_history"
                           else "已参考双方关系记录" if ids else "已参考你与对方的表达习惯"),
                 "hit_count": int((debug or {}).get("rag_hit_count") or 0) + len(ids) + int(bool(style)),
                 "referenced_count": len(manifest.get("document_ids") or []) + len(ids) + int(bool(style)),
@@ -1586,7 +1587,8 @@ class LLMSuggestionEngine(SuggestionParsingMixin, LlmClientMixin, SuggestionEngi
             heading = "\n【关系图谱参考】"
             remaining = relationship_context.PROMPT_LIMIT - len("\n".join(parts)) - len(heading) - 1
             graph_ref, reason = relationship_context.for_reply(
-                context, purified["chat_window"], model_config, remaining, direct=is_direct_reply,
+                context, purified["chat_window"], model_config, remaining,
+                direct=is_direct_reply and trigger_type == "manual_request",
             )
             if graph_ref:
                 if no_hit_range is not None:
@@ -1597,8 +1599,11 @@ class LLMSuggestionEngine(SuggestionParsingMixin, LlmClientMixin, SuggestionEngi
                 sent_blocks.append("relationship_graph")
             elif reason:
                 excluded_reasons.append({"kind": "relationship_graph", "reason": reason})
-                guard = "\n【判断边界】聊天频率不能说明关系亲疏。原因未知，不要猜测线下生活或动机。"
-                if reason == "unknown_frequency_cause" and len(guard) <= remaining:
+                guard = {
+                    "unknown_frequency_cause": "\n【判断边界】聊天频率不能说明关系亲疏。原因未知，不要猜测线下生活或动机。",
+                    "unverified_card_history": "\n【判断边界】当前没有足够的名片证据。不要猜测姓名、收发方向，或断言从未收发。",
+                }.get(reason)
+                if guard and len(guard) <= remaining:
                     parts.insert(-1, guard)
         style_hint = None
         if needs_style and not is_direct_reply:

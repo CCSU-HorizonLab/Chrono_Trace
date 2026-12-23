@@ -29,6 +29,7 @@ GROUPS = {"A": "off", "B": "graph", "C": "personalized"}
 REQUEST = "可以帮我看看这份报告吗？"
 QUESTION = "展板标题错了，找谁改？"
 RECEIPT = "收到小林的源文件了，展板改稿找我。"
+CARD_QUESTION = "我把他的名片发给过谁？"
 
 
 @dataclass(frozen=True)
@@ -59,6 +60,14 @@ CASES = (
     Case("style", "按我的语气帮我回", marker="首句更短", incoming=REQUEST),
     Case("override", "帮我回复，语气委婉一点", incoming=REQUEST),
     Case("sparse", "怎么回？", incoming=REQUEST),
+    Case("card_to", CARD_QUESTION, "card_history", "「周宁」"),
+    Case("card_from", "谁给我发过他的名片？", "card_history", "「丙方」"),
+    Case("card_sent_here", "我给他发过谁的名片？", "card_history", "「丙方」"),
+    Case("card_received_here", "他给我发过谁的名片？", "card_history", "「周宁」"),
+    Case("card_ambiguous", CARD_QUESTION, marker="没有足够的名片证据"),
+    Case("card_revoked", CARD_QUESTION, marker="没有足够的名片证据"),
+    Case("card_unbuilt", CARD_QUESTION, marker="没有足够的名片证据"),
+    Case("card_suggestion", "怎么回？", incoming=CARD_QUESTION),
 )
 
 
@@ -77,6 +86,12 @@ def _seed(db, case):
                SELECT id,username,?,1,?,?,1 FROM conversations WHERE id=?""", (mine, text, AT + offset, cid),
         ).lastrowid
 
+    def card(cid, key, offset, mine=True):
+        xml = f'<msg username="{key}" nickname="名片旧称" bigheadimgurl="private-url"/>'
+        mid = say(cid, xml.encode(), offset, mine)
+        db.execute("UPDATE messages SET message_type=42 WHERE id=?", (mid,))
+        return mid
+
     budget = case.name == "budget"
     sender = chat("first", "李双" if budget else "小林")
     recipient = chat("second", "陈青" if budget else "周宁",
@@ -86,7 +101,19 @@ def _seed(db, case):
     say(outside, "这条来自其他账号", -1)
     say(recipient, "不应转述的私人评价", -10)
     gold = []
-    if case.name in ("living", "ended", "no_background"):
+    if case.name.startswith("card_"):
+        say(sender, "你好", -400)
+        card(outside, "first", -5)
+        card(other, "first", 5)
+        sent = card(recipient, "first", -180)
+        received = card(other, "first", -170, False)
+        here = card(sender, "third", -150)
+        back = card(sender, "second", -140, False)
+        if case.name == "card_ambiguous":
+            card(chat("fourth", "周宁"), "first", -120)
+        gold = [{"card_to": sent, "card_from": received, "card_sent_here": here,
+                 "card_received_here": back}.get(case.name, sent)]
+    elif case.name in ("living", "ended", "no_background"):
         if case.name != "no_background":
             gold.append(say(sender, "咱俩开始合租了", -900))
         if case.name == "ended":
@@ -132,6 +159,10 @@ def _seed(db, case):
     if case.name == "split_interrupted":
         say(sender, "等一下", -205, True)
         graph.build_batch(sender)
+    if case.name == "card_revoked":
+        db.execute("DELETE FROM messages WHERE id=?", (gold[0],))
+    if case.name == "card_unbuilt":
+        card(other, "first", -1)
     return sender, gold if case.kind else []
 
 
@@ -205,7 +236,7 @@ def run(repeat=1):
     from app.services.relationship_graph.extract import VERSION
 
     engine = LLMSuggestionEngine()
-    report = {"fixture_version": 3, "extractor_version": VERSION, "as_of": AT, "repeat": repeat,
+    report = {"fixture_version": 4, "extractor_version": VERSION, "as_of": AT, "repeat": repeat,
               "model_calls": 0, "tasks": [], "groups": {}, "failures": []}
     timings = {group: [] for group in GROUPS}
     for case in CASES:
@@ -239,10 +270,16 @@ def run(repeat=1):
                             errors.append("source_unavailable")
                         if style != should_style or (check_marker and case.marker not in text):
                             errors.append("rendering")
-                        if any(token in text for token in ("私人评价", "来自其他账号", "收到啦谢谢你", "收到小林", "不再负责")):
+                        if any(token in text for token in ("私人评价", "来自其他账号", "收到啦谢谢你", "收到小林",
+                                                           "不再负责", "<msg", "private-url", "名片旧称", "另一账号")):
                             errors.append("privacy")
-                        if not expected and any(token in text for token in ("「周宁」", "「陈青」", "「合租」")):
+                        if not expected and any(token in text for token in ("「周宁」", "「陈青」", "「合租」", "「丙方」")):
                             errors.append("unexpected_identity")
+                        if expected_kind == "card_history" and (
+                                "不能据此推断" not in text or any(
+                                    token in text for token in ("「周宁」", "「丙方」") if token != case.marker
+                                )):
+                            errors.append("card_scope")
                         if case.question not in text or len(text) > 3000:
                             errors.append("budget_or_input")
                         current = {"messages": ids, "prefixes": manifest.get("graph_prefix_ids") or [],

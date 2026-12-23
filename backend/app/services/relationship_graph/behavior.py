@@ -9,6 +9,7 @@ from statistics import fmean
 from ..message_kind import KIND_HUMAN_CHAT, classify_message_kind
 from ..wechat.contact_filters import is_excluded_contact_username
 from .periods import relationship_periods
+from .sources import short_text
 
 SCENES = ("general", "planning", "request", "support", "boundary")
 WINDOW = 90 * 86400
@@ -45,17 +46,19 @@ def _choice(scene: str, text: str) -> str:
     return next((name for name, pattern in _CHOICES if pattern.fullmatch(raw)), "unknown")
 
 
-def _usable(row):
-    raw = row["content"]
-    return (row["message_type"] == 1 and isinstance(raw, str) and len(raw) <= 320 and bool(raw.strip())
-            and not raw.lstrip().startswith(("<", "[图片]", "[语音]", "[视频]", "[文件]", "[动画表情]"))
-            and classify_message_kind({"content": raw}) == KIND_HUMAN_CHAT)
+def _chat_text(row):
+    text = short_text(row["content"], 320) if row["message_type"] == 1 else None
+    if (not text or text.lstrip().startswith(("<", "[图片]", "[语音]", "[视频]", "[文件]", "[动画表情]"))
+            or classify_message_kind({"content": text}) != KIND_HUMAN_CHAT):
+        return None
+    return text
 
 
 def _summaries(db, cid, start, stop, scenes):
     """只取对方消息之后紧邻的第一条本人文本。撤回、媒体和长间隔均断开配对。"""
     rows = db.execute(
-        """SELECT id,timestamp,message_type,is_sender,substr(content,1,321) AS content
+        """SELECT id,timestamp,message_type,is_sender,
+                  CASE WHEN message_type=1 AND length(CAST(content AS BLOB))<=4096 THEN content END AS content
            FROM messages WHERE conversation_id=? AND timestamp>=? AND timestamp<?
            ORDER BY timestamp DESC,id DESC LIMIT ?""",
         (cid, start, stop, MESSAGE_CAP + 1),
@@ -66,13 +69,15 @@ def _summaries(db, cid, start, stop, scenes):
     for reply, incoming in zip(rows[:MESSAGE_CAP - 1], rows[1:MESSAGE_CAP]):
         if (incoming["is_sender"] != 0 or reply["is_sender"] != 1
                 or counts[incoming["timestamp"]] != 1 or counts[reply["timestamp"]] != 1
-                or not 0 < reply["timestamp"] - incoming["timestamp"] <= 1800
-                or not _usable(incoming) or not _usable(reply)):
+                or not 0 < reply["timestamp"] - incoming["timestamp"] <= 1800):
             continue
-        scene = scene_of(incoming["content"])
+        prompt, answer = _chat_text(incoming), _chat_text(reply)
+        if not prompt or not answer:
+            continue
+        scene = scene_of(prompt)
         if scene not in samples:
             continue
-        text = reply["content"].strip()
+        text = answer.strip()
         samples[scene].append({
             "message_id": reply["id"], "incoming_id": incoming["id"], "timestamp": reply["timestamp"],
             "mean_chars": len(text), "question_rate": bool(_QUESTION.search(text)),
@@ -230,7 +235,8 @@ def example(db, account, cid, incoming_id, message_id, at):
     if any(type(i) is not int or not 0 < i < 2**63 for i in (cid, incoming_id, message_id)):
         raise ValueError("会话或样例编号无效")
     rows = db.execute(
-        """SELECT m.id,m.is_sender,m.message_type,m.timestamp,substr(m.content,1,321) AS content
+        """SELECT m.id,m.is_sender,m.message_type,m.timestamp,
+                  CASE WHEN m.message_type=1 AND length(CAST(m.content AS BLOB))<=4096 THEN m.content END AS content
            FROM graph_visible_node n JOIN messages m ON m.conversation_id=n.conversation_id
            WHERE n.account_wxid=? AND n.conversation_id=? AND n.kind='person' AND m.id IN (?,?)
              AND m.timestamp<=?
@@ -242,8 +248,10 @@ def example(db, account, cid, incoming_id, message_id, at):
     incoming, reply = rows
     if (incoming["id"] != incoming_id or reply["id"] != message_id
             or incoming["is_sender"] != 0 or reply["is_sender"] != 1
-            or not 0 < reply["timestamp"] - incoming["timestamp"] <= 1800
-            or not _usable(incoming) or not _usable(reply)):
+            or not 0 < reply["timestamp"] - incoming["timestamp"] <= 1800):
+        return None
+    prompt, answer = _chat_text(incoming), _chat_text(reply)
+    if not prompt or not answer:
         return None
     if db.execute(
         """SELECT 1 FROM messages WHERE conversation_id=? AND timestamp BETWEEN ? AND ?
@@ -251,4 +259,4 @@ def example(db, account, cid, incoming_id, message_id, at):
         (cid, incoming["timestamp"], reply["timestamp"], incoming_id, message_id),
     ).fetchone():
         return None
-    return {"incoming": dict(incoming), "reply": dict(reply)}
+    return {"incoming": {**incoming, "content": prompt}, "reply": {**reply, "content": answer}}

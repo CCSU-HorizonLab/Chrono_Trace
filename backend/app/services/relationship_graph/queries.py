@@ -7,6 +7,7 @@ import sqlite3
 import time
 from functools import wraps
 
+from ..wechat.content_codec import decode_message_content
 from .behavior import behavior_overview, compare_behavior, example
 from .feedback import feedback_summary
 from .handoff import duty_ends, handoff_people, matched_handoffs
@@ -316,10 +317,11 @@ class GraphQueries:
         )
         items = []
         for row in rows:
-            item = {k: row[k] for k in ("message_id", "conversation_id", "message_time", "speaker_id", "content")}
+            item = {k: row[k] for k in ("message_id", "conversation_id", "message_time", "speaker_id")}
+            item["content"] = decode_message_content(row["content"], 1, max_output_bytes=65536)
             if row["prefix_id"] is not None:
                 item["prefix"] = {"message_id": row["prefix_id"], "message_time": row["prefix_time"],
-                                  "content": row["prefix_content"]}
+                                  "content": decode_message_content(row["prefix_content"], 1, max_output_bytes=320)}
             items.append(item)
         return items
 

@@ -100,31 +100,42 @@ def _placeholder(message_type: int | None) -> str:
     return LOCAL_TYPE_PLACEHOLDER.get(masked, DEFAULT_PLACEHOLDER)
 
 
-def _decompress_zstd(raw: bytes) -> str | None:
+def _decompress_zstd(raw: bytes, max_output_bytes: int | None = None) -> str | None:
     """zstd BLOB → 文本；缺依赖/解压失败/解不出 UTF-8 返回 None。"""
     if _zstd is None:
         return None
     try:
+        if max_output_bytes is not None:
+            # 有长度头时 zstd 会优先采用帧声明的大小，须在分配前核对。
+            if max_output_bytes <= 0 or _zstd.frame_content_size(raw) > max_output_bytes:
+                return None
+            plain = _zstd.ZstdDecompressor().decompress(
+                raw, max_output_size=max_output_bytes, allow_extra_data=False,
+            )
+            return plain.decode("utf-8")
         plain = _zstd.ZstdDecompressor().decompress(raw, max_output_size=10_000_000)
         return plain.decode("utf-8", "replace")
     except Exception:
         return None
 
 
-def decode_message_content(content, message_type: int | None = None) -> str:
+def decode_message_content(content, message_type: int | None = None, *, max_output_bytes: int | None = None) -> str:
     """把库中任意形态的消息内容归一为可读文本（压缩二进制给占位符）。
 
     对已是 str 的正常文本幂等（原样返回），可作为「是否需要归一」的
-    判定器使用：返回值与输入不同即为脏文本。
+    判定器使用：返回值与输入不同即为脏文本。可选的 max_output_bytes 仅限制
+    二进制消息的解码字节数，超限或不完整时返回占位符，不截取前缀。
     """
     if content is None:
         return ""
     if isinstance(content, (bytes, bytearray)):
         raw = bytes(content)
         if raw[:4] == ZSTD_MAGIC:
-            text = _decompress_zstd(raw)
+            text = _decompress_zstd(raw, max_output_bytes)
             if text is not None and not looks_binary_text(text):
                 return text
+            return _placeholder(message_type)
+        if max_output_bytes is not None and len(raw) > max_output_bytes:
             return _placeholder(message_type)
         try:
             text = raw.decode("utf-8")

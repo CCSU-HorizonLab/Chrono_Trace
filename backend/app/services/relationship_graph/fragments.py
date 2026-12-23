@@ -6,6 +6,7 @@ import re
 
 from .extract import Statement, _RELATIONS, extract
 from .handoff import DUTIES, parse_handoff
+from .sources import short_text
 
 _ROLE_TAIL = re.compile(
     rf"(?:(?:是|现在是|成为了|成了|不再是|已经不再是)(?:{_RELATIONS})了?"
@@ -16,12 +17,9 @@ _SEND_TAIL = re.compile(r"(?:我)?(?:已经|刚刚|刚|已)?(?:交给|发给|转
 _DUTY_TAIL = re.compile(r"[\w·]{2,20}(?:" + "|".join(DUTIES) + r")(?:找我|我负责|我来负责)")
 
 
-def join_fragments(db, cid, row):
+def join_fragments(db, cid, row, text):
     """一次有索引的回看。遇到同秒并列、媒体、别人插话或完整陈述时不补全。"""
-    raw = row["content"]
-    if not isinstance(raw, str) or len(raw) > 80:
-        return None
-    tail = raw.strip().rstrip("。！!")
+    tail = text.strip().rstrip("。！!")
     role = _ROLE_TAIL.fullmatch(tail)
     sent = not role and not row["is_sender"] and _SEND_TAIL.fullmatch(tail)
     if not (role or sent or (not row["is_sender"] and _DUTY_TAIL.fullmatch(tail))):
@@ -32,7 +30,8 @@ def join_fragments(db, cid, row):
     )
     # 时间窗内取最近一条和它之前的一条，检查两端是否有同秒歧义。中间任何内容均能打断。
     previous = db.execute(
-        """SELECT id,is_sender,message_type,timestamp,substr(content,1,81) AS content
+        """SELECT id,is_sender,message_type,timestamp,
+                  CASE WHEN message_type=1 AND length(CAST(content AS BLOB))<=4096 THEN content END AS content
            FROM messages WHERE conversation_id=? AND timestamp BETWEEN ?-120 AND ? AND id<>?
            ORDER BY timestamp DESC LIMIT 2""", (cid, row["timestamp"], row["timestamp"], row["id"]),
     ).fetchall()
@@ -40,11 +39,13 @@ def join_fragments(db, cid, row):
         return None
     first = previous[0]
     if (first["timestamp"] >= row["timestamp"] or first["message_type"] != 1
-            or first["is_sender"] != row["is_sender"] or not isinstance(first["content"], str)
-            or len(first["content"]) > 80
+            or first["is_sender"] != row["is_sender"]
             or len(previous) > 1 and previous[1]["timestamp"] == first["timestamp"]):
         return None
-    head = first["content"].strip().rstrip("，,")
+    prefix = short_text(first["content"])
+    if not prefix:
+        return None
+    head = prefix.strip().rstrip("，,")
     if role:
         if not _ROLE_HEAD.fullmatch(head):
             return None

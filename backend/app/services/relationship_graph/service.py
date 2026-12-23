@@ -13,6 +13,7 @@ from .fragments import join_fragments
 from .handoff import parse_handoff, save_signal
 from .identity import contact_card
 from .queries import GraphQueries
+from .sources import short_text
 
 
 class RelationshipGraph(GraphQueries):
@@ -174,7 +175,9 @@ class RelationshipGraph(GraphQueries):
             cursor = checkpoint[0] if checkpoint else 0
             rows = self.db.execute(
                 """SELECT id,is_sender,message_type,timestamp,
-                          substr(content,1,CASE message_type WHEN 42 THEN 16385 ELSE 81 END) AS content
+                          CASE WHEN length(CAST(content AS BLOB)) <=
+                                    CASE message_type WHEN 42 THEN 65536 ELSE 4096 END
+                               THEN content END AS content
                    FROM messages WHERE conversation_id=? AND id>? AND message_type IN (1,42)
                    ORDER BY id LIMIT ?""",
                 (conversation_id, cursor, limit + 1),
@@ -186,12 +189,15 @@ class RelationshipGraph(GraphQueries):
                     matched += self._record_card(row, owner, peer)
                     continue
                 # 本轮只在私聊对方的第一人称自述间核对交接，不能把本人的转述当成对方确认。
-                signal = None if row["is_sender"] else parse_handoff(row["content"])
+                text = short_text(row["content"])
+                if not text:
+                    continue
+                signal = None if row["is_sender"] else parse_handoff(text)
                 fact = (extract.Statement(signal.role, "event", signal.item)
-                        if signal else extract.extract(row["content"]))
+                        if signal else extract.extract(text))
                 prefix = None
                 if fact is None:
-                    parts = join_fragments(self.db, conversation_id, row)
+                    parts = join_fragments(self.db, conversation_id, row, text)
                     if not parts:
                         continue
                     prefix, fact, signal = parts

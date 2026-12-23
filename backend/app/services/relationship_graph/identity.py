@@ -10,6 +10,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 
 from ..wechat.contact_filters import is_excluded_contact_username
+from ..wechat.content_codec import decode_message_content
 
 
 def normalize_label(text: str) -> str:
@@ -59,8 +60,10 @@ class ContactCard:
     nickname: str
 
 
-def contact_card(content: str) -> ContactCard | None:
+def contact_card(content: str | bytes) -> ContactCard | None:
     """只读名片根元素的账号与昵称。限制大小并拒绝 DTD、外部实体和嵌套伪装。"""
+    if isinstance(content, bytes):
+        content = decode_message_content(content, 42, max_output_bytes=65536)
     if not isinstance(content, str) or not 0 < len(content) <= 16384 or "<!" in content:
         return None
     try:

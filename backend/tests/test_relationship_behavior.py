@@ -217,7 +217,10 @@ def test_scene_overview_reads_each_window_once_and_agrees_with_details(db):
         overview = g.behavior_overview(target, NOW)
     finally:
         db.set_trace_callback(None)
-    assert len([sql for sql in calls if "substr(content,1,321)" in sql]) == 4
+    windows = [sql for sql in calls if "FROM messages WHERE conversation_id=" in sql
+               and f"ORDER BY timestamp DESC,id DESC LIMIT {MESSAGE_CAP + 1}" in sql]
+    assert len(windows) == 4
+    assert [sum(f"conversation_id={cid} " in sql for sql in windows) for cid in (target, *other)] == [2, 1, 1]
     assert overview["window"]["boundary"] == "statement"
     scenes = overview["scenes"]
     assert tuple(scenes) == SCENES

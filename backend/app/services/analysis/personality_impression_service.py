@@ -1149,6 +1149,6 @@ class PersonalityImpressionService:
             }
             if source == "llm_enhanced":
                 payload["evidence"] = json.loads(row[1]) if row[1] else {}
-                payload["model_name"] = row[3]
+                payload["model_name"] = row[4]
             return payload
         return None

@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>图谱验收台 · Chrono Trace</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <header>
+    <div class="brand"><svg viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="11" fill="#087e73"/><path d="M11 13 24 9 22 25 11 13" fill="none" stroke="white" stroke-width="2"/><circle cx="11" cy="13" r="4" fill="white"/><circle cx="24" cy="9" r="3" fill="#a1ebc7"/><circle cx="22" cy="25" r="4" fill="white"/></svg>Chrono Trace</div>
+    <span class="product">图谱验收台</span>
+    <div class="header-actions">
+      <span id="status" class="status" aria-live="polite">正在连接</span>
+      <button id="history" class="subtle"><i data-icon="history"></i>纠错记录</button>
+    </div>
+  </header>
+  <main>
+    <aside>
+      <div class="rail-title"><h2>人物</h2><span class="tag" id="count"></span></div>
+      <label class="search"><i data-icon="search"></i><input id="search" type="search" maxlength="100" placeholder="搜索姓名或备注" aria-label="搜索人物"></label>
+      <label id="filter" hidden><input id="only" type="checkbox">只看有证据的人物</label>
+      <nav id="people" aria-label="人物列表"></nav>
+      <div class="scope"><i data-icon="shield"></i><div><b id="mode">本机内存</b><p id="notice">试验修改仅在本次运行中有效</p></div></div>
+    </aside>
+    <section class="workspace">
+      <div class="panel map">
+        <div class="panel-title"><h1 id="focus">人物关系图谱</h1><div id="pager"></div>
+          <button class="icon-btn" id="expand" aria-label="放大图谱" title="放大图谱"><i data-icon="expand"></i></button>
+        </div>
+        <div id="graph" aria-label="点击人物切换图谱中心"></div>
+        <div class="legend"><span>直接关系</span><span>共同参与</span><span>名片往来</span></div>
+      </div>
+      <section class="panel timeline">
+        <div class="panel-title"><h2>证据时间线</h2><button id="pair" hidden></button><button class="subtle" id="add" hidden><i data-icon="plus"></i>添加测试消息</button></div>
+        <div id="events"></div>
+      </section>
+    </section>
+    <section class="inspector" aria-label="助手参考">
+      <div class="panel-title"><h2><i data-icon="spark"></i>助手参考</h2><label class="toggle">图谱<input type="checkbox" id="enabled" checked><span></span></label></div>
+      <p class="caption" id="who"></p>
+      <form id="ask">
+        <div class="input-box"><textarea id="question" rows="2" aria-label="查证问题" maxlength="200" required></textarea>
+          <div class="input-footer">
+            <label class="presets"><i data-icon="list"></i>示例问题<i data-icon="down"></i><select id="examples" aria-label="选择示例问题"></select></label>
+            <button class="primary">查证<i data-icon="arrow"></i></button>
+          </div>
+        </div>
+      </form>
+      <div id="reference" aria-live="polite"></div>
+      <p class="footnote"><i data-icon="info"></i>仅预览图谱检索结果，不调用模型或发送消息。</p>
+    </section>
+  </main>
+  <dialog id="dialog"><div class="panel-title"><h2 id="dialogTitle"></h2><button class="icon-btn" id="close" aria-label="关闭"><i data-icon="close"></i></button></div><div id="body"></div></dialog>
+  <div id="toast" role="status" hidden></div>
+  <noscript>请启用 JavaScript 以连接本机后端。</noscript>
+</body>
+</html>

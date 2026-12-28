@@ -16,10 +16,11 @@
         </div>
       </div>
 
-      <!-- 导航收敛批2：数据/设置收进右侧齿轮抽屉；批4：分析页解散，菜单终态四页 -->
+      <!-- 导航收敛批2：数据/设置收进右侧齿轮抽屉；批4：分析页解散，回忆页加入主导航 -->
       <nav class="ct-menu">
         <router-link to="/" class="menu-item">脉搏</router-link>
         <router-link to="/timeline" class="menu-item">时光</router-link>
+        <router-link to="/memories" class="menu-item">回忆</router-link>
         <router-link to="/persona" class="menu-item">画像</router-link>
         <router-link to="/copilot" class="menu-item">智囊</router-link>
       </nav>

@@ -16,6 +16,7 @@ const router = createRouter({
     { path: '/', component: lazy(() => import('@/views/Pulse.vue')) },
     // 时光页（重设计批2）：一条滚动时间轴的叙事——章节骨架 + 情绪/词云/里程碑 + 深钻折叠
     { path: '/timeline', component: lazy(() => import('@/views/Timeline.vue')) },
+    { path: '/memories', component: lazy(() => import('@/views/Memories.vue')) },
     // 画像页（重设计批6）：镜像双栏——TA 画像/大五/专属梗词典 ↔ 我的画像/镜像对照，底部海报工坊
     { path: '/persona', component: lazy(() => import('@/views/Persona.vue')) },
     // 分身对话页（重设计批7）：画像页入口 → 全屏对话（画像+语气采样+记忆的 TA 模拟）

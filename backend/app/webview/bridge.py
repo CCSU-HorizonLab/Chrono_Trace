@@ -44,6 +44,7 @@ logger = logging.getLogger(__name__)
 from .api.affinity import AffinityApiMixin
 from .api.pulse import PulseApiMixin
 from .api.rag_admin import RagAdminApiMixin
+from .api.memories import MemoriesApiMixin
 from .api.key_capture import KeyCaptureApiMixin
 from .api.llm_models import LlmModelsApiMixin
 from .api.analysis_read import AnalysisReadApiMixin
@@ -56,7 +57,7 @@ from .api.deep_analysis import DeepAnalysisApiMixin
 
 
 class Bridge(
-    AffinityApiMixin, PulseApiMixin, RagAdminApiMixin, KeyCaptureApiMixin,
+    AffinityApiMixin, PulseApiMixin, RagAdminApiMixin, MemoriesApiMixin, KeyCaptureApiMixin,
     LlmModelsApiMixin, AnalysisReadApiMixin, WindowApiMixin,
     GpuApiMixin, ModelMgmtApiMixin, ProfileApiMixin, HistoryQaApiMixin,
     DeepAnalysisApiMixin,

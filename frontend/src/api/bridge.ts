@@ -1,3 +1,4 @@
+import type { MemoryContext, MemoryPage } from '@/utils/memoryCards'
 export type AnalysisDeviceMode = 'auto' | 'gpu' | 'cpu'
 export type WechatAccount = {
   wxid: string
@@ -97,6 +98,10 @@ type PyWebViewApi = {
   get_rag_log_detail: (log_id: number) => Promise<any>
   get_contact_facts: (conversation_id: number, account_wxid?: string, limit?: number, offset?: number, sort?: string, kind?: string, enabled?: boolean) => Promise<any>
   set_fact_feedback: (fact_id: number, action: string, reason?: string) => Promise<any>
+  list_memory_cards: (conversation_id: number, account_wxid?: string, saved_only?: boolean, offset?: number, hidden_only?: boolean) => Promise<MemoryPage>
+  get_memory_card_context: (conversation_id: number, fact_id: number, account_wxid?: string) => Promise<MemoryContext>
+  set_memory_card_hidden: (conversation_id: number, fact_id: number, hidden: boolean, account_wxid?: string) => Promise<{ ok: boolean; hidden?: boolean; error?: string }>
+  set_memory_card_saved: (conversation_id: number, fact_id: number, saved: boolean, account_wxid?: string) => Promise<{ ok: boolean; saved?: boolean; error?: string }>
   get_fact_evolution: (fact_id: number, account_wxid?: string) => Promise<any>
   rebuild_rag_index: (conversation_id: number, account_wxid?: string) => Promise<any>
   clear_rag_index: (conversation_id: number, account_wxid?: string) => Promise<any>
